@@ -36,10 +36,11 @@ impl Output {
         if delta == [0; OUTPUT_CHANNELS] {
             return;
         }
-        let offset = (phase / master) as usize;
-        let position = (phase % master) * PHASES as u64;
-        let index = (position / master) as usize;
-        let fraction = (((position % master) << INTERPOLATION_BITS) / master) as i64;
+        let scale = 1_u64 << INTERPOLATION_BITS;
+        let position = phase * PHASES as u64 * scale / master;
+        let offset = ((position / scale) / PHASES as u64) as usize;
+        let index = ((position / scale) % PHASES as u64) as usize;
+        let fraction = (position % scale) as i64;
         let mut sum = 0;
         let start = (self.cursor + offset) % HISTORY;
         let (head, tail) = self.pending.split_at_mut(start);

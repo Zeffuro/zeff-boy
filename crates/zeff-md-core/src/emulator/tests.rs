@@ -81,6 +81,7 @@ fn main_fault(fault: MachineFault) -> TimingFault<BusError> {
         MachineFault::Sound(fault) => panic!("sound fault: {fault:?}"),
         MachineFault::Input(fault) => panic!("input fault: {fault:?}"),
         MachineFault::PreciseTiming(fault) => panic!("precise timing fault: {fault}"),
+        MachineFault::X32Clock(fault) => panic!("post-instruction 32X clock fault: {fault:?}"),
     }
 }
 

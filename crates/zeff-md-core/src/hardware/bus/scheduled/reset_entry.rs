@@ -192,6 +192,7 @@ fn scheduled_read<C: SoundCapture>(
             .bus
             .advance_main_cycle(target.bus.cpu_clock, delay, false)?;
         target.bus.prefetch = Prefetch::Empty;
+        let map = target.bus.x32_sound_rom_map();
         target.schedule.advance_owned(
             target.cpu,
             &mut target.bus.sound,
@@ -207,6 +208,8 @@ fn scheduled_read<C: SoundCapture>(
                         ticks: release..end,
                     }],
                 },
+                map,
+                target.bus.x32.as_deref_mut(),
                 &mut target.capture,
             ),
         );

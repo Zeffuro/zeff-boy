@@ -31,9 +31,7 @@ impl PendingSound {
         irq_asserted: bool,
         legacy_relative: Option<RelativeReplay>,
     ) -> Result<Self, SoundFault> {
-        let mut pending = None;
-        Self::prepare_into_captured::<NoAttempt>(
-            &mut pending,
+        Self::prepare_with_policy(
             cpu,
             memory,
             cartridge,
@@ -41,9 +39,40 @@ impl PendingSound {
             PreparationPolicy {
                 irq_asserted,
                 legacy_relative,
+                x32_map: None,
             },
-        )?;
+        )
+    }
+
+    pub(super) fn prepare_with_policy(
+        cpu: &Cpu,
+        memory: &SoundMemory,
+        cartridge: &Cartridge,
+        preparation: Preparation,
+        policy: PreparationPolicy,
+    ) -> Result<Self, SoundFault> {
+        let mut pending = None;
+        Self::prepare_into(&mut pending, cpu, memory, cartridge, preparation, policy)?;
         Ok(pending.unwrap())
+    }
+
+    pub(super) fn prepare_into(
+        destination: &mut Option<Self>,
+        cpu: &Cpu,
+        memory: &SoundMemory,
+        cartridge: &Cartridge,
+        preparation: Preparation,
+        policy: PreparationPolicy,
+    ) -> Result<(), SoundFault> {
+        Self::prepare_into_captured::<NoAttempt>(
+            destination,
+            cpu,
+            memory,
+            cartridge,
+            preparation,
+            policy,
+        )
+        .map(drop)
     }
 
     pub(crate) fn prepare_captured<A: AttemptCapture>(
@@ -122,6 +151,7 @@ impl PendingSound {
         let PreparationPolicy {
             irq_asserted,
             legacy_relative,
+            x32_map,
         } = policy;
         #[cfg(feature = "sound-shadow-observer")]
         let mut observation = observer::Attempt::begin();
@@ -154,6 +184,8 @@ impl PendingSound {
             any_bank_access: false,
             start: now / SOUND_CPU_DIVISOR * SOUND_CPU_DIVISOR,
             replay: None,
+            mapped_rom: None,
+            mapped_write: None,
             trace_origin: None,
             #[cfg(feature = "sound-shadow-observer")]
             observer: observer::Token::empty(),
@@ -167,6 +199,7 @@ impl PendingSound {
         let source_memory = cartridge.svp.as_ref().map(|_| memory.snapshot());
         let mut candidate = CandidateBus::new(&mut pending.memory, cartridge);
         candidate.historical_rom = historical_rom;
+        candidate.x32_map = x32_map;
         candidate.memory.irq_asserted = irq_asserted;
         candidate.opn2_status = opn2_status;
         let (instruction, complete) = if bounded {
@@ -294,10 +327,27 @@ impl PendingSound {
         let lock_on_phase = bank_access
             .is_some_and(|access| cartridge.mode_sensitive_read(access.address))
             && matches!(instruction.cycles, 3..=5);
+        let mapped_bit_phase = x32_map.is_some()
+            && instruction.cycles == 4
+            && instruction.opcode == 0xcb
+            && !state.pending()
+            && preparation
+                .state
+                .next_readonly_bit_address()
+                .is_some_and(|address| {
+                    bank_access.is_some_and(|access| {
+                        address >= SOUND_BANK_WINDOW
+                            && address == cpu.regs().hl()
+                            && access.address
+                                == (u32::from(memory.bank) << SOUND_BANK_SHIFT)
+                                    | u32::from(address & (SOUND_BANK_WINDOW - 1))
+                    })
+                });
         let cartridge_phase = cartridge_read.get().is_some()
             && bounded
             && accesses == 1
-            && (sf001_phase
+            && (mapped_bit_phase
+                || sf001_phase
                 || lock_on_phase
                 || instruction.cycles == CARTRIDGE_READ_CYCLES
                     && (cartridge.sf001.is_some()
@@ -364,7 +414,15 @@ impl PendingSound {
                 .and(bank_access)
         };
         pending.any_bank_access = bank_access.is_some();
-        pending.observed_bank_access = if cartridge.svp.is_some()
+        pending.mapped_rom = x32_map.zip(bank_access).map(|(map, access)| {
+            if access.direction == Direction::Write {
+                map.capture_write()
+            } else {
+                map.capture(access.address)
+            }
+        });
+        pending.observed_bank_access = if x32_map.is_some()
+            || cartridge.svp.is_some()
             || cartridge.bounded_split()
             || cartridge.download.is_some()
             || cartridge
@@ -390,6 +448,26 @@ impl PendingSound {
             accesses,
             bank_identity: bank_access.map(|access| (access.address, access.direction)),
         });
+        if let Some(map) = x32_map
+            && let Some(access) = bank_access.filter(|a| a.direction == Direction::Write)
+        {
+            let transfer = map
+                .write_target(cartridge, access.address, access.value)
+                .ok_or(SoundFault::ExpansionUnavailable)?;
+            pending.mapped_write = Some(WriteReplay {
+                transfer,
+                source: ReadReplay {
+                    preparation,
+                    bank: memory.bank,
+                    irq_asserted,
+                    cycles: instruction.cycles,
+                    accesses,
+                    bank_identity: Some((access.address, access.direction)),
+                },
+            });
+            pending.guard_mapped_write_shape()?;
+            pending.guard_mapped_write_cycle(cpu)?;
+        }
         let reads = svp_reads.into_inner();
         if reads.changed() || (pending.replay.is_some() && reads.records[0].is_some()) {
             pending.svp_history = Some(Box::new(svp_history::SoundHistory {

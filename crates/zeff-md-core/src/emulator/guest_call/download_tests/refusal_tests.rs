@@ -35,6 +35,16 @@ fn rejected(machine: &mut Emulator, target: u32, continue_future: bool) {
     }
 }
 
+fn x32_owner() -> crate::x32::InstructionModel {
+    crate::x32::InstructionModel::new(
+        vec![0; 16],
+        vec![0; 16],
+        vec![0; crate::x32::SDRAM_BYTES],
+        [0; 16],
+    )
+    .unwrap()
+}
+
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn download_fetch_bounds_owners_and_admission_faults_preserve_entire_machine() {
@@ -141,6 +151,8 @@ fn download_fetch_bounds_owners_and_admission_faults_preserve_entire_machine() {
             );
             let mut selected = boot.clone();
             selected.bus.tmss.as_mut().unwrap().select_cartridge(true);
+            let mut x32 = source.clone();
+            x32.bus.x32 = Some(Box::new(x32_owner()));
             let mut owned = source.clone();
             let precise = super::super::tests::fixture(
                 &[0x4e71, 0x4e71],
@@ -160,6 +172,7 @@ fn download_fetch_bounds_owners_and_admission_faults_preserve_entire_machine() {
                 svp,
                 boot,
                 selected,
+                x32,
                 owned,
             ] {
                 assert!(!actual.debug_call_fetch_span(0x60000));

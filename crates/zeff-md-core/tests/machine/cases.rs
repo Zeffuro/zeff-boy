@@ -311,6 +311,9 @@ fn main_fault(fault: zeff_md_core::MachineFault) -> TimingFault<BusError> {
         zeff_md_core::MachineFault::Main(fault) => fault,
         zeff_md_core::MachineFault::Sound(fault) => panic!("sound fault: {fault:?}"),
         zeff_md_core::MachineFault::Input(fault) => panic!("input fault: {fault:?}"),
+        zeff_md_core::MachineFault::X32Clock(fault) => {
+            panic!("post-instruction 32X clock fault: {fault:?}")
+        }
         zeff_md_core::MachineFault::PreciseTiming(fault) => panic!("precise timing fault: {fault}"),
     }
 }

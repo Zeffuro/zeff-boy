@@ -1,10 +1,7 @@
 use super::*;
-#[cfg(test)]
-use crate::sound_trace::NoSoundCapture;
-use crate::sound_trace::SoundCapture;
+use crate::sound_trace::{NoSoundCapture, SoundCapture};
 
 impl PendingSound {
-    #[cfg(test)]
     pub fn refresh_reads(
         &mut self,
         cpu: &Cpu,
@@ -56,6 +53,7 @@ impl PendingSound {
             PreparationPolicy {
                 irq_asserted: replay.irq_asserted,
                 legacy_relative: self.legacy_relative_replay(replay),
+                x32_map: None,
             },
         )?;
         let mut refreshed = refreshed_slot.unwrap();

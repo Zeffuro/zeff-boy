@@ -205,13 +205,7 @@ impl VdpVerticalTiming {
             };
         }
         let phase = self.horizontal.elapsed(after)? % H32_LINE_TICKS;
-        let slots = super::super::mode::HorizontalMode::h40_slots(active);
-        let offset = slots
-            .get(slots.partition_point(|&offset| u64::from(offset) <= phase))
-            .copied();
-        let step = offset.map_or(H32_LINE_TICKS - phase + u64::from(slots[0]), |offset| {
-            u64::from(offset) - phase
-        });
+        let step = super::super::mode::HorizontalMode::h40_next_slot_delay(phase, active);
         after
             .get()
             .checked_add(step)

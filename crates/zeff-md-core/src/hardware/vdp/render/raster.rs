@@ -165,6 +165,83 @@ impl RasterContext {
 
 impl VdpMemory {
     #[cfg(test)]
+    pub(in crate::hardware::vdp) fn raster_opacity_contract(digest: &mut sha2::Sha256) {
+        use crate::hardware::vdp::state::{StateReader, StateWriter};
+        use sha2::Digest;
+        let mut writer = StateWriter::new();
+        writer.write_u64(0);
+        writer.write_u64(0);
+        writer.write_bool(false);
+        for index in 0..REGISTER_COUNT {
+            writer.write_bool(true);
+            writer.write_u8(match index {
+                MODE_REGISTER => MODE5_ENABLE | DISPLAY_ENABLE,
+                DISPLAY_SIZE_REGISTER => H40_CLOCK_MASK,
+                PLANE_A_TABLE_REGISTER => 0x30,
+                PLANE_B_TABLE_REGISTER => 7,
+                WINDOW_TABLE_REGISTER => 0x2e,
+                HSCROLL_TABLE_REGISTER => 0x3f,
+                _ => 0,
+            });
+        }
+        let bytes = writer.into_bytes();
+        let registers = VdpRegisterPipeline::read_state(&mut StateReader::new(&bytes)).unwrap();
+        let mut memory = Self::default();
+        memory
+            .write_word(
+                super::super::ControlCommand {
+                    address: 0xc000,
+                    code: VRAM_WRITE_CODE,
+                },
+                1,
+            )
+            .unwrap();
+        for address in 32..36 {
+            memory.write_dma_byte(address, 0x10);
+        }
+        let sprites = memory
+            .compose_raster_sprite_line(&[], HorizontalMode::H40)
+            .unwrap();
+        let geometry = RasterGeometry::progressive(0);
+        let mut colors = [0xffff; H40_SCREEN_WIDTH];
+        let mut opacity = [true; H40_SCREEN_WIDTH];
+        memory
+            .render_raster_with_opacity(
+                &registers,
+                &sprites,
+                (&mut colors, Some(&mut opacity)),
+                geometry,
+                None,
+            )
+            .unwrap();
+        assert_eq!(colors, [0; H40_SCREEN_WIDTH]);
+        let expected: [bool; H40_SCREEN_WIDTH] =
+            std::array::from_fn(|x| matches!(x, 0 | 2 | 4 | 6 | 256 | 258 | 260 | 262));
+        assert_eq!(opacity, expected);
+        for fetched in [None, Some([0, 0])] {
+            let mut scalar = [0xffff; 4];
+            let mut mask = [true; 4];
+            memory
+                .render_raster_with_opacity(
+                    &registers,
+                    &sprites,
+                    (&mut scalar, Some(&mut mask)),
+                    geometry,
+                    fetched,
+                )
+                .unwrap();
+            assert_eq!(scalar, colors[..4]);
+            assert_eq!(mask, opacity[..4]);
+        }
+        let mut old = [0xffff; H40_SCREEN_WIDTH];
+        memory
+            .render_raster_with_horizontal(&registers, &sprites, &mut old, geometry, None)
+            .unwrap();
+        assert_eq!(old, colors);
+        digest.update(opacity.map(u8::from));
+    }
+
+    #[cfg(test)]
     pub(in crate::hardware::vdp) fn render_raster_sprite_line(
         &self,
         registers: &VdpRegisterPipeline,
@@ -199,12 +276,24 @@ impl VdpMemory {
         geometry: RasterGeometry,
         fetched: Option<[u16; 2]>,
     ) -> Result<(), VdpRenderError> {
+        self.render_raster_with_opacity(registers, sprites, (colors, None), geometry, fetched)
+    }
+
+    pub(in crate::hardware::vdp) fn render_raster_with_opacity(
+        &self,
+        registers: &VdpRegisterPipeline,
+        sprites: &VdpSpriteLine,
+        outputs: (&mut [u16], Option<&mut [bool]>),
+        geometry: RasterGeometry,
+        fetched: Option<[u16; 2]>,
+    ) -> Result<(), VdpRenderError> {
+        let (colors, mut opacity) = outputs;
         // Incomplete inputs retain the scalar path's first-error order.
         let Some(context) = RasterContext::prepare_with_horizontal(
             self, registers, sprites, colors, geometry, fetched,
         ) else {
             for (x, color) in colors.iter_mut().enumerate() {
-                if fetched.is_none() {
+                if opacity.is_none() && fetched.is_none() {
                     *color = self.raster_sprite_line_color_with_geometry(
                         registers, sprites, x as u16, geometry,
                     )?;
@@ -221,18 +310,39 @@ impl VdpMemory {
                             x: x as u16,
                             y: geometry.source_y,
                         })?;
-                *color = self.composite_color_checked::<true>(
+                *color = self.composite_color_with_opacity::<true>(
                     registers,
                     background,
                     (!pixel.is_transparent()).then_some(pixel),
+                    opacity.as_deref_mut().map(|mask| &mut mask[x]),
                 )?;
             }
             return Ok(());
         };
         if self.cram_all_known() {
-            context.render_spans::<false>(self, registers, sprites, colors, 0)
+            if opacity.is_none() {
+                context.render_spans::<false>(self, registers, sprites, colors, 0)
+            } else {
+                context.render_spans_with_opacity::<false>(
+                    self,
+                    registers,
+                    sprites,
+                    (colors, opacity),
+                    0,
+                )
+            }
         } else {
-            context.render_spans::<true>(self, registers, sprites, colors, 0)
+            if opacity.is_none() {
+                context.render_spans::<true>(self, registers, sprites, colors, 0)
+            } else {
+                context.render_spans_with_opacity::<true>(
+                    self,
+                    registers,
+                    sprites,
+                    (colors, opacity),
+                    0,
+                )
+            }
         }
     }
 }

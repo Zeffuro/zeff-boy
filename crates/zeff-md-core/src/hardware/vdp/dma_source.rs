@@ -10,6 +10,8 @@ pub struct VdpDmaSource<'a> {
     cartridge: Option<&'a crate::cartridge::Cartridge>,
     tmss: Option<&'a crate::hardware::tmss::Tmss>,
     svp_dram: Option<&'a crate::svp::DramReadView>,
+    cart_unavailable: bool,
+    x32_rv_rom: bool,
 }
 
 impl<'a> VdpDmaSource<'a> {
@@ -121,6 +123,8 @@ impl<'a> VdpDmaSource<'a> {
             rom,
             ram,
             cartridge: None,
+            cart_unavailable: false,
+            x32_rv_rom: false,
             tmss: None,
             svp_dram: None,
         }
@@ -134,9 +138,33 @@ impl<'a> VdpDmaSource<'a> {
             rom: &cartridge.bytes,
             ram,
             cartridge: Some(cartridge),
+            cart_unavailable: cartridge
+                .save
+                .as_ref()
+                .is_some_and(|save| save.x32_save_owner()),
+            x32_rv_rom: false,
             tmss: None,
             svp_dram: None,
         }
+    }
+
+    pub(crate) fn with_x32_cart(mut self, model: Option<&crate::x32::InstructionModel>) -> Self {
+        if let Some(model) = model.filter(|model| model.has_hint_owner()) {
+            self.x32_rv_rom = model.rom_rv();
+            self.cart_unavailable |= !self.x32_rv_rom;
+        }
+        self
+    }
+
+    pub(super) fn read_x32_cart(self, address: u32) -> Result<u16, VdpDmaError> {
+        if self.x32_rv_rom
+            && address & 1 == 0
+            && let Some(bytes) =
+                crate::x32::rv_rom_bytes(self.rom, address, crate::x32::Width::Word)
+        {
+            return Ok(u16::from_be_bytes([bytes[0], bytes[1]]));
+        }
+        Err(VdpDmaError::UnsupportedSource(address))
     }
 
     pub(crate) fn with_tmss(mut self, tmss: Option<&'a crate::hardware::tmss::Tmss>) -> Self {
@@ -166,7 +194,13 @@ impl<'a> VdpDmaSource<'a> {
     }
 
     fn read_mapped(self, address: u32) -> Result<u16, VdpDmaError> {
+        if self.x32_rv_rom && address < DMA_WORK_RAM_START {
+            return self.read_x32_cart(address);
+        }
         let byte = |address| {
+            if address <= CARTRIDGE_END && self.cart_unavailable {
+                return Err(VdpDmaError::UnsupportedSource(address));
+            }
             if let Some(value) = self.tmss.and_then(|tmss| tmss.read_boot(address)) {
                 return Ok(value);
             }

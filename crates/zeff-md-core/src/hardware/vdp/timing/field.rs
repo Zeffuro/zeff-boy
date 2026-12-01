@@ -311,6 +311,16 @@ impl VdpVerticalTiming {
         if self.uses_history(registers) {
             return self.anchored_field_position_at(at, region, registers);
         }
+        self.ordinary_field_position(at, region, registers)
+    }
+
+    #[inline]
+    pub(super) fn ordinary_field_position(
+        &self,
+        at: MasterTicks,
+        region: Region,
+        registers: &VdpRegisterPipeline,
+    ) -> Result<FieldPosition, VdpTimingError> {
         self.field
             .project_field(at, region, registers)?
             .position(at, region)

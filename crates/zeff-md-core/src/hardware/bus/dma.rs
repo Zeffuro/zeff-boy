@@ -7,6 +7,7 @@ impl Bus {
             .external_dma_release(
                 self.region,
                 VdpDmaSource::from_cartridge(&self.cartridge, &self.ram)
+                    .with_x32_cart(self.x32.as_deref())
                     .with_tmss(self.tmss.as_ref()),
             )
             .map_err(BusError::Vdp)?;

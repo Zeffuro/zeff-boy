@@ -154,12 +154,16 @@ impl Opn2 {
     }
 
     pub fn advance(&mut self, clocks: u64) {
+        self.advance_with_output_change(clocks);
+    }
+
+    pub(super) fn advance_with_output_change(&mut self, clocks: u64) -> bool {
         self.advance_timers(clocks);
         let total = clocks / scheduler::SLOT_CLOCKS
             + (clocks % scheduler::SLOT_CLOCKS + self.phase % scheduler::SLOT_CLOCKS)
                 / scheduler::SLOT_CLOCKS;
         self.phase = (clocks % FM_CLOCK_DIVIDER + self.phase) % FM_CLOCK_DIVIDER;
-        self.advance_slots(total);
+        self.advance_slots(total)
     }
 
     fn advance_timers(&mut self, clocks: u64) {

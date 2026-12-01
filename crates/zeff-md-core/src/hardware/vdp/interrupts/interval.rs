@@ -6,9 +6,27 @@ impl VdpInterrupts {
         region: Region,
         registers: &VdpRegisterPipeline,
     ) -> Option<MasterTicks> {
+        if self.timing.blank.is_some() {
+            return None;
+        }
+        self.ordinary_interval_end(region, registers)
+    }
+
+    #[inline(always)]
+    pub(super) fn ordinary_interval_end(
+        &self,
+        region: Region,
+        registers: &VdpRegisterPipeline,
+    ) -> Option<MasterTicks> {
+        // Without a pending publication, an inactive blank has no counter timing authority.
+        debug_assert!(
+            self.timing
+                .blank
+                .as_ref()
+                .is_none_or(|blank| !blank.authoritative())
+        );
         let field = self.timing.field;
-        if self.timing.blank.is_some()
-            || self.timing.history.is_some()
+        if self.timing.history.is_some()
             || registers.pending().is_some()
             || registers.now() != self.now
             || field.updated_at != self.now

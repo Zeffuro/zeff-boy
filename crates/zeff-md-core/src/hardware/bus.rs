@@ -16,6 +16,11 @@ pub enum BusError {
         address: u32,
         direction: Direction,
     },
+    X32 {
+        address: u32,
+        direction: Direction,
+        cause: crate::x32::BusError,
+    },
     Svp {
         address: u32,
         direction: Direction,
@@ -37,6 +42,7 @@ pub enum BusError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Bus {
     pub region: Region,
+    pub x32: Option<Box<crate::x32::InstructionModel>>,
     pub tmss: Option<crate::hardware::tmss::Tmss>,
     pub cartridge: Cartridge,
     pub ram: Box<[u8]>,
@@ -90,6 +96,7 @@ mod svp;
 mod tmss;
 mod unused_cartridge;
 mod vdp;
+mod x32;
 use vdp::{VdpTransfer, VdpTransferRequest};
 
 impl Bus {
@@ -97,6 +104,7 @@ impl Bus {
         Self {
             region,
             tmss: None,
+            x32: None,
             cartridge,
             ram: vec![0; WORK_RAM_SIZE].into_boxed_slice(),
             now: MasterTicks::ZERO,
@@ -215,6 +223,13 @@ impl Bus {
         main_data: bool,
         previous: &mut S,
     ) -> Result<(), BusError> {
+        self.preflight_x32(access, Some(value))?;
+        if let Some(result) = self.write_x32(access, value) {
+            if result.is_ok() {
+                self.prefetch = Prefetch::Empty;
+            }
+            return result;
+        }
         self.preflight_svp_write(access, value)?;
         self.preflight_tmss(access, Some(value))?;
         if let Some(result) = self.write_svp(access, value) {

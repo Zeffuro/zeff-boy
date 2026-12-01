@@ -1,6 +1,8 @@
 use super::*;
+use std::io::{self, ErrorKind};
 use std::net::Shutdown;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 
 #[test]
 fn deferred_close_rejects_inflight_gameplay_without_cancelling_delivery() {
@@ -31,17 +33,36 @@ fn deferred_receive_publishes_close_and_owner_shutdown_interrupts_io() {
     assert_eq!(client.receive().unwrap(), Message::Close { frame: 24 });
     assert!(sender.send(&input(Player::One)).is_err());
     assert!(receiver.receive().is_err());
-    socket.shutdown(Shutdown::Both).unwrap();
+    if let Err(error) = socket.shutdown(Shutdown::Both) {
+        assert_eq!(error.kind(), ErrorKind::NotConnected);
+    }
 
-    let (host, _client) = pair();
+    let (host, mut client) = pair();
     let socket = host.stream.try_clone().unwrap();
     let (sender, mut receiver) = host.split_deferred().unwrap();
-    let reader = thread::spawn(move || receiver.receive());
-    drop(sender);
+    let (ready, waiting) = mpsc::channel();
+    client.send(&input(Player::Two)).unwrap();
+    let reader = thread::spawn(move || {
+        assert_eq!(receiver.receive().unwrap(), input(Player::Two));
+        ready.send(()).unwrap();
+        let result = receiver.receive();
+        (Instant::now(), result)
+    });
+    waiting.recv_timeout(Duration::from_secs(1)).unwrap();
     let started = Instant::now();
     socket.shutdown(Shutdown::Both).unwrap();
-    assert!(reader.join().unwrap().is_err());
-    assert!(started.elapsed() < Duration::from_secs(1));
+    let (finished, result) = reader.join().unwrap();
+    let error = result.unwrap_err();
+    let kind = error.downcast_ref::<io::Error>().unwrap().kind();
+    assert!(
+        !matches!(
+            kind,
+            ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+        ),
+        "{error:#}"
+    );
+    assert!(finished.duration_since(started) < Duration::from_secs(1));
+    drop(sender);
 }
 
 #[test]

@@ -18,7 +18,7 @@ pub(super) fn advance<C: SoundCapture>(core: &mut Emulator, capture: &mut C, beg
         &mut core.bus.sound,
         &mut core.bus.cartridge,
         &mut core.bus.ram,
-        (interval, capture),
+        (interval, None, None, capture),
     );
 }
 #[cfg_attr(not(target_arch = "wasm32"), test)]

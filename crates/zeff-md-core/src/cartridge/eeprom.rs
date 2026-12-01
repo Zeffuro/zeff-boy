@@ -252,6 +252,45 @@ impl Eeprom {
         sega.then_some(false)
     }
 
+    pub(super) fn protocol_idle(&self) -> bool {
+        self.phase == Phase::Idle
+    }
+
+    pub(super) fn busy_finished(&self, now: u64) -> bool {
+        now >= self.busy_until
+    }
+
+    pub(super) fn validate_x32_storage(&self, bytes: &[u8]) -> Result<()> {
+        self.validate()?;
+        ensure!(
+            self.profile == ChipProfile::Split256 && bytes.len() == 256,
+            "32X EEPROM storage profile"
+        );
+        if self.phase == Phase::Read {
+            let bit = if self.scl { self.bits - 1 } else { self.bits };
+            ensure!(
+                self.shift == bytes[usize::from(self.address)],
+                "32X EEPROM read capture differs"
+            );
+            ensure!(
+                self.released == (self.shift & (0x80 >> bit) != 0),
+                "32X EEPROM read output differs"
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_x32_time(&self, now: u64, master_hz: u64) -> Result<()> {
+        self.validate_time(now, master_hz)?;
+        ensure!(
+            now >= self.busy_until
+                || matches!(self.phase, Phase::Idle | Phase::Device | Phase::WaitStop)
+                || self.phase == Phase::DeviceAck && !self.ack,
+            "32X EEPROM active data phase during programming"
+        );
+        Ok(())
+    }
+
     pub(super) fn output(&self) -> u8 {
         u8::from(self.sda && self.released)
             << u8::from(self.separate_address() && !self.split_lines())

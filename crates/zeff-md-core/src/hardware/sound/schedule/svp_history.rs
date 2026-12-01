@@ -103,6 +103,7 @@ impl PendingSound {
             PreparationPolicy {
                 irq_asserted: history.irq_asserted,
                 legacy_relative: history.legacy_relative,
+                x32_map: None,
             },
         )
         .map_err(|fault| anyhow::anyhow!("historical sound preparation: {fault:?}"))?;

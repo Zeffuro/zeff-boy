@@ -19,17 +19,15 @@ impl Vdp {
         source: Option<VdpDmaSource<'_>>,
     ) -> Result<(), VdpScheduleError> {
         self.require_legacy()?;
-        let mut state = self.state.clone();
+        let mut prepared = data::Prepared::new(&self.state);
         loop {
             // DMA data affects writes, not qualification; replay supplies the live bytes.
-            let prepared =
-                state.prepare_chunk_to_from(at, region, acknowledge, &self.memory, source)?;
-            let next = prepared.state;
-            if next.now() == at {
+            let previous = prepared.state.now();
+            prepared.advance_chunk_to_from(at, region, acknowledge, &self.memory, source)?;
+            if prepared.state.now() == at {
                 return Ok(());
             }
-            debug_assert!(next.now() > state.now());
-            state = next;
+            debug_assert!(prepared.state.now() > previous);
         }
     }
 
@@ -41,9 +39,9 @@ impl Vdp {
         source: Option<VdpDmaSource<'_>>,
     ) -> Option<u8> {
         loop {
-            let prepared = self
-                .state
-                .prepare_chunk_to_from(at, region, acknowledge, &self.memory, source)
+            let mut prepared = data::Prepared::new(&self.state);
+            prepared
+                .advance_chunk_to_from(at, region, acknowledge, &self.memory, source)
                 .expect("validated DMA horizon");
             let complete = prepared.state.now() == at;
             let level = prepared.level;

@@ -44,9 +44,76 @@ pub(super) fn load(
     );
     let console = bytes.get(CONSOLE_START..CONSOLE_END).unwrap_or_default();
     anyhow::ensure!(
-        !console.windows(3).any(|s| s == b"32X") && !console.windows(2).any(|s| s == b"CD"),
-        "Mega Drive expansion media is not supported yet"
+        !console.windows(2).any(|s| s == b"CD"),
+        "Sega CD media is not supported yet"
     );
+    let load_config = LoadConfig {
+        region: region(bytes, config.md_region),
+        concurrent_sound: true,
+    };
+    let (mut emu, firmware_manifests) = if zeff_md_core::x32::is_cartridge(bytes) {
+        load_x32(bytes, load_config, config)?
+    } else {
+        anyhow::ensure!(
+            !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("32x"))
+                && !console.windows(3).any(|s| s == b"32X"),
+            "Invalid Sega 32X cartridge header"
+        );
+        load_base(bytes, source, load_config, config)?
+    };
+    if let Some(rate) = config.sample_rate {
+        emu.set_sample_rate(rate);
+    }
+    let rom_hash = zeff_firmware::sha256_bytes(bytes);
+    if config.md_load_save_ram {
+        super::super::md::try_load_save_ram(&mut emu, path, rom_hash)?;
+    }
+    let mut backend = MdBackend::new(
+        emu,
+        path.to_owned(),
+        source.to_owned(),
+        rom_hash,
+        config.md_host_persistence,
+    );
+    backend.set_firmware_manifests(firmware_manifests);
+    backend.set_controllers(config.md_controller);
+    Ok(EmuBackend::Md(Box::new(backend)))
+}
+
+fn load_x32(
+    bytes: &[u8],
+    load_config: LoadConfig,
+    config: &BackendLoadConfig,
+) -> anyhow::Result<(
+    Emulator,
+    Vec<zeff_emu_common::replay::ReplayFirmwareManifest>,
+)> {
+    anyhow::ensure!(
+        config.md_timing == zeff_md_core::TimingModel::Standard
+            && !config.md_use_tmss
+            && config.md_svp_functional_profile.is_none(),
+        "Sega 32X requires Standard timing with Mega Drive TMSS and functional SVP disabled"
+    );
+    let [vector, master, slave] = super::super::firmware::resolve_x32_with_manifests(
+        config.firmware_inventory.as_deref(),
+        &config.firmware_search_dirs,
+    )?;
+    let firmware = zeff_md_core::x32::Firmware::new(vector.bytes, master.bytes, slave.bytes)?;
+    let emu = Emulator::new_x32_cartridge(bytes.to_vec(), load_config, firmware)?;
+    Ok((emu, vec![vector.manifest, master.manifest, slave.manifest]))
+}
+
+fn load_base(
+    bytes: &[u8],
+    source: &Path,
+    load_config: LoadConfig,
+    config: &BackendLoadConfig,
+) -> anyhow::Result<(
+    Emulator,
+    Vec<zeff_emu_common::replay::ReplayFirmwareManifest>,
+)> {
     anyhow::ensure!(
         config.md_svp_functional_profile.is_none()
             || (config.md_timing == zeff_md_core::TimingModel::Standard && !config.md_use_tmss),
@@ -71,11 +138,7 @@ pub(super) fn load(
     } else {
         None
     };
-    let load_config = LoadConfig {
-        region: region(bytes, config.md_region),
-        concurrent_sound: true,
-    };
-    let mut emu = if let Some(profile) = config.md_svp_functional_profile {
+    let emu = if let Some(profile) = config.md_svp_functional_profile {
         let firmware = firmware.as_ref().unwrap();
         anyhow::ensure!(
             firmware.bytes.len() == 2048,
@@ -95,25 +158,11 @@ pub(super) fn load(
         Emulator::new_with_timing(bytes.to_vec(), load_config, config.md_timing)
             .map_err(|error| anyhow::anyhow!("Invalid Mega Drive cartridge: {error:?}"))?
     };
-    if let Some(rate) = config.sample_rate {
-        emu.set_sample_rate(rate);
-    }
-    let rom_hash = zeff_firmware::sha256_bytes(bytes);
-    if config.md_load_save_ram {
-        super::super::md::try_load_save_ram(&mut emu, path, rom_hash)?;
-    }
-    let mut backend = MdBackend::new(
-        emu,
-        path.to_owned(),
-        source.to_owned(),
-        rom_hash,
-        config.md_host_persistence,
-    );
-    if let Some(firmware) = firmware {
-        backend.set_firmware_manifests(vec![firmware.manifest]);
-    }
-    backend.set_controllers(config.md_controller);
-    Ok(EmuBackend::Md(Box::new(backend)))
+    let manifests = firmware
+        .into_iter()
+        .map(|firmware| firmware.manifest)
+        .collect();
+    Ok((emu, manifests))
 }
 
 #[cfg(test)]
@@ -132,7 +181,15 @@ mod tests {
         assert!(load(&bytes, path, path, &BackendLoadConfig::default()).is_err());
         bytes[RAM_HEADER_START..RAM_HEADER_START + 2].fill(0);
         bytes[CONSOLE_START..CONSOLE_END].copy_from_slice(b"SEGA 32X        ");
-        assert!(load(&bytes, path, path, &BackendLoadConfig::default()).is_err());
+        let error = load(&bytes, path, path, &BackendLoadConfig::default())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("32X_G_BIOS.BIN"));
+        bytes[CONSOLE_START..CONSOLE_END].copy_from_slice(b"SEGA CD         ");
+        let error = load(&bytes, path, path, &BackendLoadConfig::default())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("Sega CD"));
         bytes[CONSOLE_START..CONSOLE_END].copy_from_slice(b"SEGA MEGA DRIVE ");
         assert!(load(&bytes, path, path, &BackendLoadConfig::default()).is_ok());
         let tmss_precise = BackendLoadConfig {
@@ -154,6 +211,43 @@ mod tests {
         assert!(load(&bytes, path, path, &config).is_ok());
         bytes[CONSOLE_START..CONSOLE_START + 8].fill(0);
         assert!(load(&bytes, path, path, &config).is_err());
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn x32_loader_checks_cartridge_header_timing_and_firmware() -> anyhow::Result<()> {
+        let directory = crate::test_support::test_directory("32x-firmware-admission")?;
+        let path = directory.path().join("game.32x");
+        let mut bytes = vec![0; 0x400];
+        bytes[CONSOLE_START..CONSOLE_END].copy_from_slice(b"SEGA GENESIS   U");
+        let mut config = BackendLoadConfig {
+            firmware_search_dirs: vec![directory.path().to_owned()],
+            ..BackendLoadConfig::default()
+        };
+        let error = load(&bytes, &path, &path, &config).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("Invalid Sega 32X cartridge header")
+        );
+
+        bytes[0x3c0..0x3c4].copy_from_slice(b"MARS");
+        config.md_timing = zeff_md_core::TimingModel::Precise;
+        let error = load(&bytes, &path, &path, &config).err().unwrap();
+        assert!(error.to_string().contains("requires Standard timing"));
+
+        config.md_timing = zeff_md_core::TimingModel::Standard;
+        let vector = directory.path().join("32X_G_BIOS.BIN");
+        for size in [0, 257, 256] {
+            std::fs::write(&vector, vec![0; size])?;
+            let error = load(&bytes, &path, &path, &config).err().unwrap();
+            assert!(
+                error
+                    .to_string()
+                    .contains("requires recognized 32X_G_BIOS.BIN")
+            );
+        }
+        Ok(())
     }
 
     fn assert_functional_svp_loader(bytes: &[u8], path: &Path) {

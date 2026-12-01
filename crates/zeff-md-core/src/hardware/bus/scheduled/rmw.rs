@@ -9,6 +9,7 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
         self.bus
             .advance_main_cycle(self.bus.cpu_clock, clocks, false)?;
         self.bus.prefetch = Prefetch::Empty;
+        let map = self.bus.x32_sound_rom_map();
         self.schedule.advance_owned(
             self.cpu,
             &mut self.bus.sound,
@@ -21,6 +22,8 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
                     audio: &mut self.bus.audio,
                     sound_irq: Some(&sound_irq),
                 },
+                map,
+                self.bus.x32.as_deref_mut(),
                 &mut self.capture,
             ),
         );

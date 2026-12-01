@@ -13,7 +13,8 @@ impl Emulator {
     }
 
     pub fn supports_rom_cheats(&self) -> bool {
-        (self.bus.cartridge.svp.is_none() || self.bus.owned.is_none())
+        self.bus.x32.is_none()
+            && (self.bus.cartridge.svp.is_none() || self.bus.owned.is_none())
             && self.bus.tmss.as_ref().is_none_or(|_| {
                 self.bus.owned.is_none() && self.bus.cartridge.tmss_rom_overlay_compatible()
             })

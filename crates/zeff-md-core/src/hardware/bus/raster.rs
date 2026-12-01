@@ -18,6 +18,7 @@ impl Bus {
         next: MasterTicks,
         dram: Option<&crate::svp::DramReadView>,
     ) -> Result<(), BusError> {
+        self.preflight_x32_raster(next)?;
         let row = self
             .vdp
             .next_row_deadline(self.region)
@@ -35,12 +36,17 @@ impl Bus {
         .into_iter()
         .flatten()
         .any(|at| at <= next);
+        if !due && next > self.vdp.now() && fetch.is_some() {
+            // The next fetch cannot move before a row boundary or clock publication.
+            return self.advance_raster_deadline(next, false, false, dram);
+        }
         if due {
             self.vdp
                 .preflight_with_source(
                     next,
                     self.region,
                     VdpDmaSource::from_cartridge(&self.cartridge, &self.ram)
+                        .with_x32_cart(self.x32.as_deref())
                         .with_tmss(self.tmss.as_ref())
                         .with_svp_dram(dram),
                 )
@@ -131,10 +137,12 @@ impl Bus {
                 skip,
                 self.region,
                 VdpDmaSource::from_cartridge(&self.cartridge, &self.ram)
+                    .with_x32_cart(self.x32.as_deref())
                     .with_tmss(self.tmss.as_ref())
                     .with_svp_dram(dram),
             )
             .expect("validated skipped fields");
+        self.advance_x32_raster(skip);
         #[cfg(feature = "first-failure-diagnostic")]
         if let Some(before) = observed {
             crate::diagnostic::field::skip(
@@ -174,6 +182,7 @@ impl Bus {
                     self.region,
                     Some(
                         VdpDmaSource::from_cartridge(&self.cartridge, &self.ram)
+                            .with_x32_cart(self.x32.as_deref())
                             .with_tmss(self.tmss.as_ref())
                             .with_svp_dram(dram),
                     ),
@@ -186,6 +195,7 @@ impl Bus {
                     at,
                     self.region,
                     VdpDmaSource::from_cartridge(&self.cartridge, &self.ram)
+                        .with_x32_cart(self.x32.as_deref())
                         .with_tmss(self.tmss.as_ref())
                         .with_svp_dram(dram),
                 )
@@ -199,9 +209,13 @@ impl Bus {
                 at.get(),
             );
         }
+        self.advance_x32_raster(at);
         let presentation = self.vdp.field_presentation_supported();
         if !presentation {
             self.video.invalidate_field(self.vdp.field_count());
+            if let Some(model) = &mut self.x32 {
+                model.invalidate_x32_frame();
+            }
         }
         if row && presentation {
             self.publish_raster_row(completed);
@@ -235,9 +249,34 @@ impl Bus {
         };
         if usize::from(row) < height {
             let horizontal = self.video.horizontal_scroll(field.id, row);
-            let line = self
-                .vdp
-                .prepare_raster_with_horizontal(row, self.region, horizontal);
+            let line = if self
+                .x32
+                .as_ref()
+                .is_some_and(|m| m.active_video_clock().is_some())
+            {
+                match self
+                    .vdp
+                    .prepare_composite_line(row, self.region, horizontal)
+                {
+                    Ok((line, opaque)) => {
+                        self.x32.as_mut().unwrap().composite_x32_row(
+                            row,
+                            field.id,
+                            height,
+                            self.vdp.display_enabled(),
+                            (line.colors(), &opaque),
+                        );
+                        Ok(line)
+                    }
+                    Err(error) => {
+                        self.x32.as_mut().unwrap().invalidate_x32_frame();
+                        Err(error)
+                    }
+                }
+            } else {
+                self.vdp
+                    .prepare_raster_with_horizontal(row, self.region, horizontal)
+            };
             self.video.publish_field_row(
                 usize::from(row),
                 row_delivery::RasterField {

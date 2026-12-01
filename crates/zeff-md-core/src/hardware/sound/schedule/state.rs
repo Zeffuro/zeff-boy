@@ -13,6 +13,7 @@ impl SoundSchedule {
         if let Some(pending) = &self.pending {
             pending.write_state(cpu, w)?;
         }
+        self.write_mapped_tail(cpu, w)?;
         Ok(())
     }
 
@@ -41,12 +42,15 @@ impl SoundSchedule {
         let mut source = { cpu.clone() };
         let mut state = BusState::default();
         source.read_continuation(&mut state, r)?;
-        let pending = if r.read_bool()? {
+        let mut pending = if r.read_bool()? {
             Some(PendingSound::read_state(&source, r)?)
         } else {
             None
         };
+        Self::read_mapped_tail(self.x32_mapped_rom, &source, &mut pending, r)?;
         let schedule = Self {
+            x32_local_only: self.x32_local_only,
+            x32_mapped_rom: self.x32_mapped_rom,
             pending,
             rmw_checkpoint: None,
             fault: None,
@@ -60,6 +64,10 @@ impl SoundSchedule {
     }
 
     pub(crate) fn validate_cartridge(&self, cartridge: &Cartridge) -> Result<()> {
+        if self.x32_mapped_rom {
+            self.guard_x32_pending(cartridge)
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        }
         self.validate_download(cartridge)?;
         if let Some(pending) = &self.pending {
             pending.validate_svp(cartridge)?;
@@ -440,10 +448,12 @@ impl SoundSchedule {
             self.rmw_checkpoint.is_none(),
             "unfinished sound RMW exclusion"
         );
+        self.validate_mapped_shape()
+            .map_err(|fault| anyhow::anyhow!("{fault:?}"))?;
         validate_cpu(cpu)?;
         if let Some(pending) = &self.pending {
             pending.validate_state(cpu, now)?;
-            if let Some(replay) = pending.replay {
+            if let Some(replay) = pending.mapped_replay() {
                 ensure!(
                     replay.preparation.state == self.state,
                     "sound replay source continuation mismatch"

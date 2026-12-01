@@ -29,7 +29,9 @@ impl MdRollbackConfig {
             "MD rollback excludes instrumented builds"
         );
         ensure!(
-            core.bus.cartridge.rollback_plain_factory() && core.bus.tmss.is_none(),
+            core.bus.cartridge.rollback_plain_factory()
+                && core.bus.tmss.is_none()
+                && core.bus.x32.is_none(),
             "MD rollback requires an ordinary factory cartridge without save or firmware"
         );
         ensure!(

@@ -8,18 +8,40 @@ impl VdpVerticalTiming {
         region: Region,
         registers: &VdpRegisterPipeline,
     ) -> Result<MasterTicks, VdpTimingError> {
-        let position = self.field_position_at(at, region, registers)?;
-        let fetch = self.scroll_fetch_at(at, region, registers)?;
+        let (fetch, line_ticks) = if at == self.field.updated_at
+            && self.history.is_none()
+            && registers.pending().is_none()
+            && self.blank.as_ref().is_none_or(|b| !b.authoritative())
+        {
+            self.horizontal.elapsed(at)?;
+            let start = self.field.start;
+            let elapsed = at
+                .get()
+                .checked_sub(start.get())
+                .ok_or(VdpTimingError::BeforeEpoch {
+                    epoch: start,
+                    requested: at,
+                })?;
+            let line_start = MasterTicks::new(at.get() - elapsed % H32_LINE_TICKS);
+            let clock = Self::published_line_clock(registers)?;
+            let fetch = Self::scroll_fetch_on_line(line_start, clock)?;
+            (fetch, H32_LINE_TICKS)
+        } else {
+            let position = self.field_position_at(at, region, registers)?;
+            let fetch = self.scroll_fetch_for_line(at, region, registers, position.line_start)?;
+            if fetch <= at && self.blank.is_some_and(|b| b.vertical.is_some()) {
+                // Re-evaluate the selected clock at HC0 before scheduling the next fetch.
+                return position.next_line();
+            }
+            (fetch, position.line_ticks)
+        };
         Ok(if fetch > at {
             fetch
-        } else if self.blank.is_some_and(|b| b.vertical.is_some()) {
-            // Re-evaluate the selected clock at HC0 before scheduling the next fetch.
-            position.next_line()?
         } else {
             MasterTicks::new(
                 fetch
                     .get()
-                    .checked_add(position.line_ticks)
+                    .checked_add(line_ticks)
                     .ok_or(VdpTimingError::ClockOverflow)?,
             )
         })
@@ -31,8 +53,11 @@ impl VdpVerticalTiming {
         region: Region,
         registers: &VdpRegisterPipeline,
     ) -> Result<u64, VdpTimingError> {
-        let position = self.field_position_at(at, region, registers)?;
-        Ok(self.scroll_fetch_at(at, region, registers)?.get() - position.line_start.get())
+        let start = self.field_position_at(at, region, registers)?.line_start;
+        Ok(self
+            .scroll_fetch_for_line(at, region, registers, start)?
+            .get()
+            - start.get())
     }
 
     pub(in crate::hardware::vdp) fn scroll_fetch_at(
@@ -41,19 +66,42 @@ impl VdpVerticalTiming {
         region: Region,
         registers: &VdpRegisterPipeline,
     ) -> Result<MasterTicks, VdpTimingError> {
-        let position = self.field_position_at(at, region, registers)?;
+        let start = self.field_position_at(at, region, registers)?.line_start;
+        self.scroll_fetch_for_line(at, region, registers, start)
+    }
+
+    fn scroll_fetch_for_line(
+        &self,
+        at: MasterTicks,
+        region: Region,
+        registers: &VdpRegisterPipeline,
+        line_start: MasterTicks,
+    ) -> Result<MasterTicks, VdpTimingError> {
         let clock = if let Some((history, _)) = self.vertical_at(at, region, registers)? {
             history.vertical.map_or(clock::LineClock::H32, |v| v.clock)
         } else if let Some(projection) = self.anchored_at(at, region, registers)? {
             projection.history.cursor.clock
         } else {
-            super::clock::LineClock::from_register(
-                registers.registers()[usize::from(DISPLAY_SIZE_REGISTER)]
-                    .ok_or(VdpTimingError::UnknownRegister(DISPLAY_SIZE_REGISTER))?,
-            )?
+            Self::published_line_clock(registers)?
         };
-        let fetch = position
-            .line_start
+        Self::scroll_fetch_on_line(line_start, clock)
+    }
+
+    fn published_line_clock(
+        registers: &VdpRegisterPipeline,
+    ) -> Result<clock::LineClock, VdpTimingError> {
+        clock::LineClock::from_register(
+            registers
+                .size_byte()
+                .ok_or(VdpTimingError::UnknownRegister(DISPLAY_SIZE_REGISTER))?,
+        )
+    }
+
+    fn scroll_fetch_on_line(
+        line_start: MasterTicks,
+        clock: clock::LineClock,
+    ) -> Result<MasterTicks, VdpTimingError> {
+        let fetch = line_start
             .get()
             .checked_add(clock.scroll_fetch_phase())
             .ok_or(VdpTimingError::ClockOverflow)?;

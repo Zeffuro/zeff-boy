@@ -21,6 +21,10 @@ pub use catalog::{
     firmware_plan_for_pce_cdrom2, firmware_plan_for_pce_cdrom2_fixture,
     firmware_plan_for_pce_cdrom2_region,
 };
+pub use catalog::{
+    X32_FIRMWARE_FILENAMES, X32_FIRMWARE_IDS, X32_FIRMWARE_SIZES, firmware_plan_for_32x,
+    matches_32x_firmware,
+};
 pub use digest::{DigestSet, sha256_bytes, sha256_hex};
 pub use manifest::{FirmwareSelectionManifest, ResolvedFirmware, ResolvedFirmwareSet};
 pub use resolver::{

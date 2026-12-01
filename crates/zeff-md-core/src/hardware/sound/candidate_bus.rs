@@ -14,6 +14,23 @@ impl Z80Bus for CandidateBus<'_> {
             return self.read_opn2((address & 3) as u8);
         }
         if address >= SOUND_BANK_WINDOW {
+            if let Some(map) = self.x32_map {
+                let target = self.bank_address(address);
+                return match map.read(self.cartridge, target) {
+                    Ok(value) => {
+                        self.cartridge_read.set(Some(address));
+                        self.timed_read.set(true);
+                        self.bank_read(target, value)
+                    }
+                    Err(_) => {
+                        self.fail(SoundFault::UnsupportedAccess {
+                            address,
+                            direction: Direction::Read,
+                        });
+                        UNPOPULATED_ROM_BYTE
+                    }
+                };
+            }
             if !svp_access_allowed(self.cartridge, self.bank_address(address), Direction::Read) {
                 self.fail(SoundFault::UnsupportedAccess {
                     address,
@@ -253,6 +270,18 @@ impl Z80Bus for CandidateBus<'_> {
             return;
         }
         if address >= SOUND_BANK_WINDOW {
+            if let Some(map) = self.x32_map {
+                let target = self.bank_address(address);
+                if map.write_target(self.cartridge, target, value).is_some() {
+                    self.capture_bank(target, Direction::Write, value);
+                    return;
+                }
+                self.fail(SoundFault::UnsupportedAccess {
+                    address,
+                    direction: Direction::Write,
+                });
+                return;
+            }
             let target = self.bank_address(address);
             if !svp_access_allowed(self.cartridge, target, Direction::Write) {
                 self.fail(SoundFault::UnsupportedAccess {

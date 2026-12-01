@@ -10,6 +10,7 @@ mod hardware;
 pub mod ram_census;
 mod save_state;
 pub mod sound_trace;
+pub mod x32;
 
 pub use cartridge::{CartridgeHeader, LoadError};
 pub use emulator::MAX_FRONTEND_STATE_BYTES;

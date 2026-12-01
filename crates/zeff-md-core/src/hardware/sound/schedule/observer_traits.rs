@@ -19,6 +19,8 @@ impl Clone for PendingSound {
             any_bank_access: self.any_bank_access,
             start: self.start,
             replay: self.replay,
+            mapped_rom: self.mapped_rom,
+            mapped_write: self.mapped_write,
             trace_origin: self.trace_origin,
             svp_history: self.svp_history.clone(),
             observer: observer::Token::empty(),
@@ -46,6 +48,8 @@ impl PartialEq for PendingSound {
             && self.any_bank_access == other.any_bank_access
             && self.start == other.start
             && self.replay == other.replay
+            && self.mapped_rom == other.mapped_rom
+            && self.mapped_write == other.mapped_write
             && self.trace_origin == other.trace_origin
             && self.svp_history == other.svp_history
     }

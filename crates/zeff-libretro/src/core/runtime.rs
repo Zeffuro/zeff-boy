@@ -9,6 +9,8 @@ impl CoreState {
                     self.md_runtime_fault = Some(format!("{fault:?}"));
                 } else if let Some(error) = emu.video_error() {
                     self.md_runtime_fault = Some(format!("{error:?}"));
+                } else if let Some(error) = emu.x32_video_error() {
+                    self.md_runtime_fault = Some(format!("{error:?}"));
                 }
             }
             ActiveCore::Gb(emu) => emu.step_frame(),
@@ -188,7 +190,7 @@ impl CoreState {
 
     pub fn fixed_serialize_size(&self) -> Option<usize> {
         match &self.core {
-            ActiveCore::Md(_) => Some(zeff_md_core::MAX_FRONTEND_STATE_BYTES),
+            ActiveCore::Md(emu) => Some(emu.frontend_state_capacity()),
             ActiveCore::Pce(host) => Some(host.max_encoded_state_bytes()),
             ActiveCore::Nes(emu) => emu.max_encoded_state_bytes(),
             ActiveCore::Gb(_) | ActiveCore::Gba(_) | ActiveCore::Sega8(_) | ActiveCore::Ws(_) => {

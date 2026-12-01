@@ -9,13 +9,17 @@ const VERSION: u32 = 1;
 pub const MAX_FRONTEND_STATE_BYTES: usize = MAX_STATE_BYTES + 20 + MAX_FRONTEND_AUDIO_BYTES;
 
 impl Emulator {
+    pub fn frontend_state_capacity(&self) -> usize {
+        MAX_STATE_BYTES + 20 + self.bus.audio.frontend_size_limit()
+    }
+
     pub fn encode_frontend_state(&self) -> Result<Vec<u8>> {
         let core = self.encode_state()?;
         let mut audio = StateWriter::new();
         self.bus.audio.write_frontend_state(&mut audio)?;
         let audio = audio.into_bytes();
         ensure!(
-            audio.len() <= MAX_FRONTEND_AUDIO_BYTES,
+            audio.len() <= self.bus.audio.frontend_size_limit(),
             "MD frontend audio exceeds size bound"
         );
         let mut writer = StateWriter::with_capacity(20 + core.len() + audio.len());
@@ -30,8 +34,9 @@ impl Emulator {
         if bytes.starts_with(crate::save_state::STATE_MAGIC) {
             return self.decode_state(bytes);
         }
+        let audio_limit = self.bus.audio.frontend_size_limit();
         ensure!(
-            bytes.len() <= MAX_FRONTEND_STATE_BYTES,
+            bytes.len() <= self.frontend_state_capacity(),
             "MD frontend state exceeds size bound"
         );
         let mut reader = StateReader::new(bytes);
@@ -42,7 +47,7 @@ impl Emulator {
             "unsupported MD frontend state format"
         );
         let core = reader.read_slice(MAX_STATE_BYTES)?;
-        let audio = reader.read_slice(MAX_FRONTEND_AUDIO_BYTES)?;
+        let audio = reader.read_slice(audio_limit)?;
         ensure!(reader.is_exhausted(), "trailing MD frontend state data");
         let mut candidate = self.clone();
         candidate.decode_state(core)?;

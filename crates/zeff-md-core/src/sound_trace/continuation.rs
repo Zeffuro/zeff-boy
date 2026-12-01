@@ -289,6 +289,7 @@ impl SoundCapture for SoundTraceAttachment<'_> {
             PreparationPolicy {
                 irq_asserted: memory.irq_asserted,
                 legacy_relative: None,
+                x32_map: None,
             },
         )
     }

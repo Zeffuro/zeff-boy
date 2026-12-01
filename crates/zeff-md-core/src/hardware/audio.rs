@@ -13,12 +13,19 @@ mod publication_mix_tests;
 mod replay;
 mod state;
 pub(crate) mod trace;
+mod x32_pwm;
 use crate::constants::{FM_CHANNEL_COUNT, OPN2_CLOCK_TICKS};
 use constants::*;
 pub use opn2::{Opn2, Opn2DebugSnapshot};
 use output::Output;
 pub use psg::{Psg, PsgDebugSnapshot};
 pub use replay::{MD_AUDIO_REPLAY_MAX_FRAMES, MdAudioReplay};
+
+const RETAINED_SAMPLES: u64 = (SAMPLE_CAPACITY + output::HISTORY) as u64;
+const UNTRIMMED_TICKS: u64 = RETAINED_SAMPLES * Region::Pal.master_hz() / MAX_SAMPLE_RATE as u64;
+const _: () = assert!(
+    Opn2::CLOCKS_PER_LATCH * OPN2_CLOCK_TICKS * (MAX_SAMPLE_RATE as u64) < Region::Pal.master_hz()
+);
 
 #[derive(Clone, Debug)]
 pub(crate) struct Audio {
@@ -35,6 +42,7 @@ pub(crate) struct Audio {
     mutes: [bool; PSG_CHANNELS],
     fm_mutes: [bool; FM_CHANNEL_COUNT],
     output: Output,
+    pwm_output: Option<Box<Output>>,
     pub trace: zeff_emu_common::audio_trace::MdAudioTraceRecorder,
     pub trace_origin: Option<zeff_emu_common::audio_trace::MdTraceOrigin>,
     samples: Box<[[i16; OUTPUT_CHANNELS]]>,
@@ -58,6 +66,7 @@ impl PartialEq for Audio {
             mutes,
             fm_mutes,
             output,
+            pwm_output,
             trace,
             trace_origin,
             samples,
@@ -78,6 +87,7 @@ impl PartialEq for Audio {
             mutes: other_mutes,
             fm_mutes: other_fm_mutes,
             output: other_output,
+            pwm_output: other_pwm_output,
             trace: other_trace,
             trace_origin: other_trace_origin,
             samples: other_samples,
@@ -98,6 +108,7 @@ impl PartialEq for Audio {
             && mutes == other_mutes
             && fm_mutes == other_fm_mutes
             && output == other_output
+            && pwm_output == other_pwm_output
             && trace == other_trace
             && trace_origin == other_trace_origin
             && len == other_len
@@ -123,6 +134,7 @@ pub(crate) struct AudioCheckpoint {
     mutes: [bool; PSG_CHANNELS],
     fm_mutes: [bool; FM_CHANNEL_COUNT],
     output: Output,
+    pwm_output: Option<Box<Output>>,
     samples: [[i16; OUTPUT_CHANNELS]; SAMPLE_CAPACITY],
     head: usize,
     len: usize,
@@ -153,6 +165,7 @@ impl Audio {
             mutes: [false; PSG_CHANNELS],
             fm_mutes: [false; FM_CHANNEL_COUNT],
             output: Output::at_level([0; OUTPUT_CHANNELS]),
+            pwm_output: None,
             trace: Default::default(),
             trace_origin: None,
         }
@@ -211,27 +224,27 @@ impl Audio {
             assert!(at >= *admitted, "ordered immediate audio fence");
             *admitted = at;
         }
-        let total =
-            u128::from(self.sample_phase) + u128::from(elapsed) * u128::from(self.sample_rate);
-        let count = (total / u128::from(self.master_hz)) as u64;
-        if !self.generation_enabled {
-            self.sample_phase = (total % u128::from(self.master_hz)) as u64;
-            self.advance_chip(at);
-            self.restart_filter();
-            return;
-        }
-        let retained = (SAMPLE_CAPACITY + output::HISTORY) as u64;
-        if count > retained {
-            let delta = (u128::from(count - retained) * u128::from(self.master_hz)
-                - u128::from(self.sample_phase))
-            .div_ceil(u128::from(self.sample_rate)) as u64;
-            self.sample_phase = ((u128::from(self.sample_phase)
-                + u128::from(delta) * u128::from(self.sample_rate))
-                % u128::from(self.master_hz)) as u64;
-            self.advance_chip(self.now + delta);
-            self.restart_filter();
-            self.head = 0;
-            self.len = 0;
+        let rate = u64::from(self.sample_rate);
+        if !self.generation_enabled || elapsed > UNTRIMMED_TICKS {
+            let master = u128::from(self.master_hz);
+            let rate = u128::from(rate);
+            let phase = u128::from(self.sample_phase);
+            let total = phase + u128::from(elapsed) * rate;
+            if !self.generation_enabled {
+                self.sample_phase = (total % master) as u64;
+                self.advance_chip(at);
+                self.restart_filter();
+                return;
+            }
+            let count = (total / master) as u64;
+            if count > RETAINED_SAMPLES {
+                let delta = (u128::from(count - RETAINED_SAMPLES) * master - phase).div_ceil(rate);
+                self.sample_phase = ((phase + delta * rate) % master) as u64;
+                self.advance_chip(self.now + delta as u64);
+                self.restart_filter();
+                self.head = 0;
+                self.len = 0;
+            }
         }
         let psg_silent = self.psg.silent_with_mutes(self.mutes);
         while self.now < at {
@@ -241,19 +254,26 @@ impl Audio {
                 PSG_CLOCK_TICKS - self.chip_phase
             };
             let fm = self.opn2.clocks_to_sample() * OPN2_CLOCK_TICKS - self.opn2_phase;
-            let sample = (self.master_hz - self.sample_phase).div_ceil(u64::from(self.sample_rate));
-            let step = (at - self.now).min(psg).min(fm).min(sample);
-            self.advance_chip(self.now + step);
-            self.sample_phase += step * u64::from(self.sample_rate);
-            if step == psg || step == fm {
+            let step = (at - self.now).min(psg).min(fm);
+            self.sample_phase += step * rate;
+            // A sample strictly before this chip edge still uses the previous mix.
+            if self.sample_phase >= self.master_hz + rate {
+                self.emit_sample();
+            }
+            let fm_changed = self.advance_chip(self.now + step);
+            if step == psg || step == fm && fm_changed {
                 self.refresh_output();
             }
             if self.sample_phase >= self.master_hz {
-                let sample = self.output.sample();
-                self.push(sample);
-                self.sample_phase -= self.master_hz;
+                self.emit_sample();
             }
         }
+    }
+
+    fn emit_sample(&mut self) {
+        let sample = self.output.sample();
+        self.push(sample);
+        self.sample_phase -= self.master_hz;
     }
 
     fn mixed_level(&self) -> [i32; OUTPUT_CHANNELS] {
@@ -278,19 +298,22 @@ impl Audio {
         self.head = 0;
         self.len = 0;
         self.restart_filter();
+        self.restart_pwm_output([0; 2]);
     }
 
-    fn advance_chip(&mut self, at: u64) {
+    fn advance_chip(&mut self, at: u64) -> bool {
         let elapsed = at - self.now;
         let remainder = elapsed % PSG_CLOCK_TICKS + self.chip_phase;
         self.psg
             .advance(elapsed / PSG_CLOCK_TICKS + remainder / PSG_CLOCK_TICKS);
         self.chip_phase = remainder % PSG_CLOCK_TICKS;
         let remainder = elapsed % OPN2_CLOCK_TICKS + self.opn2_phase;
-        self.opn2
-            .advance(elapsed / OPN2_CLOCK_TICKS + remainder / OPN2_CLOCK_TICKS);
+        let fm_changed = self
+            .opn2
+            .advance_with_output_change(elapsed / OPN2_CLOCK_TICKS + remainder / OPN2_CLOCK_TICKS);
         self.opn2_phase = remainder % OPN2_CLOCK_TICKS;
         self.now = at;
+        fm_changed
     }
 
     fn push(&mut self, sample: [i16; OUTPUT_CHANNELS]) {
@@ -372,6 +395,7 @@ impl Audio {
         self.head = 0;
         self.len = 0;
         self.restart_filter();
+        self.restart_pwm_output([0; 2]);
     }
 
     pub fn checkpoint(&self) -> AudioCheckpoint {
@@ -394,6 +418,7 @@ impl Audio {
             mutes: self.mutes,
             fm_mutes: self.fm_mutes,
             output: self.output,
+            pwm_output: self.pwm_output.clone(),
         }
     }
 
@@ -410,6 +435,7 @@ impl Audio {
         self.mutes = saved.mutes;
         self.fm_mutes = saved.fm_mutes;
         self.output = saved.output;
+        self.pwm_output = saved.pwm_output;
         self.samples.copy_from_slice(&saved.samples);
         self.head = saved.head;
         self.len = saved.len;

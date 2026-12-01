@@ -173,7 +173,7 @@ impl VdpVerticalTiming {
         if self.uses_history(registers) {
             return self.anchored_counter_at(at, region, registers);
         }
-        let position = self.field_position_at(at, region, registers)?;
+        let position = self.ordinary_field_position(at, region, registers)?;
         let elapsed = at.get() - position.start.get();
         let vertical_clock = Self::horizontal_mode(registers)?.vertical_clock();
         let lines = position.lines;
@@ -368,7 +368,7 @@ impl VdpVerticalTiming {
         };
         let position = match position.take() {
             Some(position) => position,
-            None => self.field_position_at(after, region, registers)?,
+            None => self.ordinary_field_position(after, region, registers)?,
         };
         let period = position.lines * H32_LINE_TICKS;
         let phase = after.get() - position.start.get();

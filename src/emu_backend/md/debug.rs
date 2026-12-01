@@ -237,7 +237,9 @@ impl MdBackend {
             && !self.sound_trace.watches_armed()
         {
             self.debugger.resume_boundary = None;
-            return self.field_with_sound();
+            self.field_with_sound()?;
+            self.record_x32_video_fault();
+            return Ok(());
         }
         if self.debugger.should_stop(self.machine.core()) {
             self.suspended = true;
@@ -286,6 +288,7 @@ impl MdBackend {
             self.suspended = true;
         }
         let result = result?;
+        self.record_x32_video_fault();
         let cpu_hit = debug_event(result.cpu)
             .is_some_and(|event| self.debugger.controller.check_event(event));
         if cpu_hit || self.debugger.check_dma(dma_before, self.machine.core()) {
@@ -315,7 +318,8 @@ impl MdBackend {
             view.can_submit = !self.rollback_owned()
                 && self.suspended
                 && !self.execution_faulted
-                && self.runtime_fault.is_none();
+                && self.runtime_fault.is_none()
+                && self.core().synthetic_x32().is_none();
         }
         if let Some(cpu) = &mut data.cpu_debug {
             cpu.rom_breakpoints = self.debugger.rom.offsets.clone();

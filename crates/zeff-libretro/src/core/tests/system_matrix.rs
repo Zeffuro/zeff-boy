@@ -23,7 +23,7 @@ fn system_specs_map_to_libretro_core_state() {
                 "libretro valid extension list is missing {extension}"
             );
 
-            if *extension == "fds" {
+            if matches!(*extension, "fds" | "32x") {
                 continue;
             }
 

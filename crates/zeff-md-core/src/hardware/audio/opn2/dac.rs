@@ -10,12 +10,8 @@ pub(super) fn quantize(value: i32) -> i32 {
     (value >> CARRIER_SHIFT).clamp(OUTPUT_MIN, OUTPUT_MAX)
 }
 
-pub(super) fn carrier_sum(sum: i32, value: i32, physical: usize, algorithm: u8) -> i32 {
-    if carrier(physical, algorithm) {
-        (sum + quantize(value)).clamp(OUTPUT_MIN, OUTPUT_MAX)
-    } else {
-        sum
-    }
+pub(super) fn add_carrier(sum: i32, value: i32) -> i32 {
+    (sum + quantize(value)).clamp(OUTPUT_MIN, OUTPUT_MAX)
 }
 
 pub(super) fn carrier(physical: usize, algorithm: u8) -> bool {

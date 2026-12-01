@@ -1,3 +1,4 @@
+use super::super::timing::FieldPosition;
 use super::*;
 use crate::hardware::vdp::{VdpRegisterError, VdpRegisterWrite};
 
@@ -64,17 +65,30 @@ impl VdpInterrupts {
         registers: &mut VdpRegisterPipeline,
         require_display: bool,
     ) -> Result<Option<VdpEvent>, VdpScheduleError> {
-        let mut position = None;
-        self.advance_pair_with_position(at, region, registers, require_display, &mut position)
+        self.advance_pair_with_position(at, region, registers, require_display, &mut None, false)
     }
 
-    pub(in crate::hardware::vdp) fn advance_pair_with_position(
+    // A failed advance may modify this scratch pair.
+    pub(in crate::hardware::vdp) fn advance_pair_on_scratch(
+        &mut self,
+        at: MasterTicks,
+        region: Region,
+        registers: &mut VdpRegisterPipeline,
+        position: &mut Option<FieldPosition>,
+    ) -> Result<Option<VdpEvent>, VdpScheduleError> {
+        self.advance_pair_with_position(at, region, registers, false, position, true)
+    }
+
+    #[inline(always)]
+    #[expect(clippy::too_many_arguments)]
+    fn advance_pair_with_position(
         &mut self,
         at: MasterTicks,
         region: Region,
         registers: &mut VdpRegisterPipeline,
         require_display: bool,
-        position: &mut Option<super::super::timing::FieldPosition>,
+        position: &mut Option<FieldPosition>,
+        on_scratch: bool,
     ) -> Result<Option<VdpEvent>, VdpScheduleError> {
         if self.now != registers.now() {
             return Err(VdpScheduleError::ClockMismatch {
@@ -99,10 +113,46 @@ impl VdpInterrupts {
         if self.timing.uses_history(registers) {
             return self.advance_anchored_pair(at, region, registers, require_display);
         }
+        if on_scratch {
+            return self.advance_ordinary_pair(
+                at,
+                region,
+                registers,
+                &published,
+                require_display,
+                position,
+            );
+        }
+
+        let mut candidate = *self;
+        let mut candidate_registers = *registers;
+        let event = candidate.advance_ordinary_pair(
+            at,
+            region,
+            &mut candidate_registers,
+            &published,
+            require_display,
+            position,
+        )?;
+        *self = candidate;
+        *registers = candidate_registers;
+        Ok(event)
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn advance_ordinary_pair(
+        &mut self,
+        at: MasterTicks,
+        region: Region,
+        registers: &mut VdpRegisterPipeline,
+        published: &VdpRegisterPipeline,
+        require_display: bool,
+        position: &mut Option<FieldPosition>,
+    ) -> Result<Option<VdpEvent>, VdpScheduleError> {
         let interrupt = match self.timing.next_counter_edge_with_position(
             self.now,
             region,
-            &published,
+            published,
             require_display,
             position,
         ) {
@@ -126,19 +176,16 @@ impl VdpInterrupts {
             (None, None) => None,
         };
         let horizon = event.map_or(at, VdpEvent::at);
-        let mut candidate = *self;
-        let mut candidate_registers = *registers;
         let edge =
-            candidate.advance_with_edge(horizon, region, &published, require_display, |_, _| {
+            self.advance_with_edge(horizon, region, published, require_display, |_, _| {
                 interrupt.ok_or(VdpTimingError::ClockOverflow)
             })?;
-        let write = candidate_registers.advance_to(horizon)?;
-        candidate
-            .timing
+        let write = registers.advance_to(horizon)?;
+        self.timing
             .counter_in_mode(
                 horizon,
                 region,
-                &candidate_registers.published_state().1,
+                &registers.published_state().1,
                 require_display,
             )
             .map_err(VdpInterruptError::from)?;
@@ -147,8 +194,6 @@ impl VdpInterrupts {
                 .or(write.map(VdpEvent::Register)),
             event
         );
-        *self = candidate;
-        *registers = candidate_registers;
         Ok(event)
     }
 

@@ -124,6 +124,47 @@ impl BlankHistory {
         }
     }
 
+    pub fn advance_passive(
+        &mut self,
+        at: MasterTicks,
+        region: Region,
+        registers: &VdpRegisterPipeline,
+        [horizontal, vertical]: [bool; 2],
+    ) -> Result<(), VdpTimingError> {
+        let mode = registers.registers()[1].ok_or(VdpTimingError::UnknownRegister(1))?;
+        let mut core = self.core;
+        let mut next_clock = self.next_clock;
+        loop {
+            let next = next_clock.min(at);
+            let clock = next == next_clock;
+            core.hp = horizontal;
+            core.vp = vertical;
+            if clock {
+                core.commit(next, region)?;
+            }
+            core.settle(mode);
+            if core.b {
+                core.t6 = false;
+            }
+            if clock {
+                core.prepare(region, registers, core.h_counter(next));
+                next_clock = MasterTicks::new(
+                    next.get()
+                        .checked_add(H32_DOT_TICKS)
+                        .ok_or(VdpTimingError::ClockOverflow)?,
+                );
+            }
+            if next == at {
+                break;
+            }
+        }
+        core.updated_at = at;
+        self.core = core;
+        self.next_clock = next_clock;
+        self.now = at;
+        Ok(())
+    }
+
     pub fn step(
         &mut self,
         at: MasterTicks,

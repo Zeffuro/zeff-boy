@@ -2,6 +2,55 @@ use super::super::timing::blank_mode::BlankHistory;
 use super::*;
 
 impl VdpInterrupts {
+    #[inline(never)]
+    pub(in crate::hardware::vdp) fn advance_passive_interval(
+        &mut self,
+        at: MasterTicks,
+        region: Region,
+        registers: &mut VdpRegisterPipeline,
+    ) -> bool {
+        let Some(blank) = self.timing.blank.as_ref() else {
+            return false;
+        };
+        if at <= self.now
+            || blank.now != self.now
+            || blank.next_clock <= self.now
+            || blank.authoritative()
+            || !blank.eligible
+            || blank.port.is_some()
+            || blank.data_inflight.is_some()
+            || blank.cancel_control
+        {
+            return false;
+        }
+
+        if !self
+            .ordinary_interval_end(region, registers)
+            .is_some_and(|end| at < end)
+        {
+            return false;
+        }
+
+        if self
+            .timing
+            .blank
+            .as_mut()
+            .unwrap()
+            .advance_passive(
+                at,
+                region,
+                registers,
+                [self.horizontal_pending, self.vertical_pending],
+            )
+            .is_err()
+        {
+            return false;
+        }
+        self.advance_interval_clock(at);
+        registers.advance_interval_clock(at);
+        true
+    }
+
     pub(crate) fn m5_vertical(&self) -> bool {
         self.timing.blank.is_some_and(|b| b.vertical.is_some())
     }

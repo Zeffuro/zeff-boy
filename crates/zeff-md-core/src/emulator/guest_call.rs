@@ -41,12 +41,19 @@ impl Emulator {
         if self.bus.interrupt_level() == 7 {
             return Err(GuestCallError::Cpu(DebugCallRejection::Level7Interrupt));
         }
+        if self.bus.x32.is_some() {
+            return Err(GuestCallError::Rejected(
+                "guest calls require the base Mega Drive bus",
+            ));
+        }
         #[cfg(feature = "first-failure-diagnostic")]
         if crate::diagnostic::enabled() || crate::diagnostic::field::enabled() {
             return Err(GuestCallError::Rejected(
                 "instruction diagnostic capture is active",
             ));
         }
+        self.preflight_post_instruction_clock()
+            .map_err(GuestCallError::Execution)?;
         if let Some(fault) = self.input_fault() {
             return Err(GuestCallError::Execution(MachineFault::Input(fault)));
         }
@@ -123,7 +130,8 @@ impl Emulator {
     pub fn rom_offset_for_cpu_address(&self, address: u32) -> Option<usize> {
         let address = address & BUS_ADDRESS_MASK;
         let cartridge = &self.bus.cartridge;
-        if cartridge.svp.is_some()
+        if self.bus.x32.is_some()
+            || cartridge.svp.is_some()
             || self
                 .bus
                 .tmss
@@ -146,7 +154,8 @@ impl Emulator {
             let address = address.wrapping_add(offset) & BUS_ADDRESS_MASK;
             (DEBUG_RAM_RANGE.0..=DEBUG_RAM_RANGE.1).contains(&address)
                 || self.rom_offset_for_cpu_address(address).is_some()
-        }) || self.bus.tmss.is_none()
+        }) || self.bus.x32.is_none()
+            && self.bus.tmss.is_none()
             && self.bus.owned.is_none()
             && self.bus.cartridge.debug_download_fetch_span(address)
     }

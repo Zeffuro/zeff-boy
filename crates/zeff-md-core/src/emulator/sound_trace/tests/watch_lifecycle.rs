@@ -172,7 +172,7 @@ fn standard_sound_watch_rmw_reservation_restore_has_no_speculative_count() {
             &mut core.bus.sound,
             &mut core.bus.cartridge,
             &mut core.bus.ram,
-            (interval, &mut continuation.attach(&mut output)),
+            (interval, None, None, &mut continuation.attach(&mut output)),
         );
         let reserved = core.sound_schedule.pending.as_ref().unwrap().deadline;
         assert_eq!(core.sound_cpu, cpu);

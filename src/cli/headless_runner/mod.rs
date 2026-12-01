@@ -128,7 +128,7 @@ pub(crate) fn run_headless(
         );
     }
     if system == ActiveSystem::Md {
-        return md::run_md_headless(path, &rom_path, preloaded_data, opts);
+        return md::run_md_headless(path, &rom_path, preloaded_data, firmware_search_dirs, opts);
     }
     let rom_data = match preloaded_data {
         Some(data) => data,

@@ -1,6 +1,31 @@
 use super::*;
 
 impl SaveMemory {
+    pub(crate) fn supports_rom_overlay(&self) -> bool {
+        matches!(
+            self.layout,
+            OddSaveLayout::Bytes512
+                | OddSaveLayout::KiB8
+                | OddSaveLayout::FixedOddKiB8
+                | OddSaveLayout::HeaderlessOddKiB8
+                | OddSaveLayout::KiB32
+                | OddSaveLayout::Parallel2048
+                | OddSaveLayout::BoundedParallel2048
+                | OddSaveLayout::Serial128
+                | OddSaveLayout::Serial256
+                | OddSaveLayout::SplitSerial256
+                | OddSaveLayout::SplitSerial512
+                | OddSaveLayout::SplitSerial2048
+                | OddSaveLayout::SplitSerial8192
+                | OddSaveLayout::ExpansionBytesKiB64
+                | OddSaveLayout::BoundedSwitchedBytes2048
+                | OddSaveLayout::BoundedOdd2400
+                | OddSaveLayout::BoundedSwitchedOddKiB8
+                | OddSaveLayout::ReservedSwitchedRom
+                | OddSaveLayout::BoundedSplitKiB32
+        )
+    }
+
     pub(in crate::cartridge) fn special_rom_overlay_layout(&self) -> Option<OddSaveLayout> {
         matches!(
             self.layout,
@@ -55,6 +80,9 @@ impl SaveMemory {
     }
 
     pub fn control(&mut self, value: u8, word: bool) -> bool {
+        if self.x32_save_owner() {
+            return false;
+        }
         if self.expansion_bytes() {
             return false;
         }
@@ -114,7 +142,8 @@ impl SaveMemory {
     }
 
     pub fn accepts_control_address(&self, address: u32) -> bool {
-        !self.expansion_bytes()
+        !self.x32_save_owner()
+            && !self.expansion_bytes()
             && !self.reserved_switched()
             && !self.bounded_odd()
             && !self.layout.split_serial()
@@ -135,6 +164,9 @@ impl SaveMemory {
     }
 
     pub fn read(&self, address: u32) -> Option<u8> {
+        if self.x32_save_owner() {
+            return None;
+        }
         if self.expansion_bytes() {
             return (self.enabled && self.contains(address))
                 .then(|| self.bytes[(address - self.start) as usize]);
@@ -168,6 +200,9 @@ impl SaveMemory {
     }
 
     pub fn write(&mut self, address: u32, value: u8, now: u64, master_hz: u64) {
+        if self.x32_save_owner() {
+            return;
+        }
         if self.expansion_bytes() {
             if self.enabled && !self.write_protected && self.contains(address) {
                 self.bytes[(address - self.start) as usize] = value;
@@ -238,27 +273,35 @@ fn rom_overlay_admits_nineteen_layouts_with_constructor_bound_special_owners() {
         OddSaveLayout::ReservedSwitchedRom,
         OddSaveLayout::BoundedSplitKiB32,
     ];
-    for layout in admitted {
-        let mut save = headerless_odd8::fixture();
-        save.layout = layout;
-        let mut bytes = vec![0; 0x10000];
-        bytes[..8].copy_from_slice(&[0, 0xff, 0xff, 0xfc, 0, 0, 2, 0]);
-        let mut cart = crate::cartridge::Cartridge::new(bytes).unwrap();
-        let cart_expected = save.special_rom_overlay_layout().is_none();
-        cart.save = Some(save);
-        assert_eq!(cart.supports_rom_overlay(), cart_expected, "{layout:?}");
-        let before = cart.clone();
-        let prepared =
-            cart.prepare_rom_overlay(&[zeff_emu_common::cheats::CheatPatch::WideRomWrite {
-                address: 0x1000,
-                value: zeff_emu_common::cheats::CheatValue::Constant(0x5a),
-            }]);
-        assert_eq!(prepared.is_ok(), cart_expected, "{layout:?}");
-        if let Ok(overlay) = prepared {
-            cart.rom_overlay = overlay;
-            assert_eq!(cart.read(0x1000), Some(0x5a), "{layout:?}");
-        } else {
-            assert_eq!(cart, before);
+    let excluded = [
+        OddSaveLayout::X32Parallel512,
+        OddSaveLayout::X32ParallelKiB32,
+        OddSaveLayout::X32SerialMicrochip24Lc02B,
+    ];
+    for (layouts, expected) in [(admitted.as_slice(), true), (excluded.as_slice(), false)] {
+        for &layout in layouts {
+            let mut save = headerless_odd8::fixture();
+            save.layout = layout;
+            assert_eq!(save.supports_rom_overlay(), expected, "{layout:?}");
+            let mut bytes = vec![0; 0x10000];
+            bytes[..8].copy_from_slice(&[0, 0xff, 0xff, 0xfc, 0, 0, 2, 0]);
+            let mut cart = crate::cartridge::Cartridge::new(bytes).unwrap();
+            let cart_expected = expected && save.special_rom_overlay_layout().is_none();
+            cart.save = Some(save);
+            assert_eq!(cart.supports_rom_overlay(), cart_expected, "{layout:?}");
+            let before = cart.clone();
+            let prepared =
+                cart.prepare_rom_overlay(&[zeff_emu_common::cheats::CheatPatch::WideRomWrite {
+                    address: 0x1000,
+                    value: zeff_emu_common::cheats::CheatValue::Constant(0x5a),
+                }]);
+            assert_eq!(prepared.is_ok(), cart_expected, "{layout:?}");
+            if let Ok(overlay) = prepared {
+                cart.rom_overlay = overlay;
+                assert_eq!(cart.read(0x1000), Some(0x5a), "{layout:?}");
+            } else {
+                assert_eq!(cart, before);
+            }
         }
     }
 }

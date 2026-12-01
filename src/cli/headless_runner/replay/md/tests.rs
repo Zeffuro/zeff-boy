@@ -253,7 +253,7 @@ fn md_replay_headless_rejects_conflicting_execution_options_before_loading() {
     ];
     for options in options {
         let missing = Path::new("missing.md");
-        let error = run_md_headless(missing, missing, None, &options)
+        let error = run_md_headless(missing, missing, None, Vec::new(), &options)
             .unwrap_err()
             .to_string();
         assert!(

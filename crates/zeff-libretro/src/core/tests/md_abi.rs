@@ -19,6 +19,8 @@ struct Observations {
     duplicate_geometry: Option<(u32, u32, usize)>,
     audio_frames: usize,
     polls: usize,
+    system_directory_requests: usize,
+    system_directory: Option<CString>,
 }
 
 static OBSERVED: Mutex<Observations> = Mutex::new(Observations {
@@ -33,6 +35,8 @@ static OBSERVED: Mutex<Observations> = Mutex::new(Observations {
     duplicate_geometry: None,
     audio_frames: 0,
     polls: 0,
+    system_directory_requests: 0,
+    system_directory: None,
 });
 
 unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
@@ -49,6 +53,17 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
         RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => unsafe {
             *(data.cast::<u32>()) == RETRO_PIXEL_FORMAT_XRGB8888
         },
+        RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
+            let mut observed = lock(&OBSERVED);
+            observed.system_directory_requests += 1;
+            let Some(directory) = &observed.system_directory else {
+                return false;
+            };
+            unsafe {
+                *data.cast::<*const std::ffi::c_char>() = directory.as_ptr();
+            }
+            true
+        }
         RETRO_ENVIRONMENT_SET_CONTROLLER_INFO => {
             lock(&OBSERVED).controller_info = data as usize;
             true
@@ -139,6 +154,78 @@ fn machine(state: &CoreState) -> &zeff_md_core::Emulator {
         panic!("expected MD core");
     };
     emu
+}
+
+#[test]
+fn md_abi_32x_requires_firmware_without_replacing_the_loaded_game() {
+    let _session = Session::new();
+    let mut rom = md::rom(b'U', &[0x60fe, 0x4e71], false);
+    assert!(load(&rom, "base.md"));
+    let state_capacity = crate::serialization::retro_serialize_size();
+    assert!(!load(&rom, "invalid.32x"));
+    rom[0x100..0x110].copy_from_slice(b"SEGA CD         ");
+    assert!(!load(&rom, "cd.gen"));
+    assert_eq!(lock(&OBSERVED).system_directory_requests, 0);
+
+    rom[0x100..0x110].copy_from_slice(b"SEGA 32X        ");
+    assert!(!load(&rom, "missing.32x"));
+    rom[0x100..0x110].copy_from_slice(b"SEGA GENESIS   U");
+    rom[0x3c0..0x3d0].copy_from_slice(b"MARS CHECK MODE ");
+    assert!(!load(&rom, "missing.GEN"));
+    assert_eq!(lock(&OBSERVED).system_directory_requests, 2);
+    assert_eq!(crate::serialization::retro_serialize_size(), state_capacity);
+
+    crate::retro_run();
+    let core = lock(&CORE);
+    let emu = machine(core.as_ref().unwrap());
+    assert!(emu.synthetic_x32().is_none());
+    assert_eq!(emu.pacing_field_count(), 1);
+}
+
+#[test]
+fn md_abi_32x_rejects_missing_wrong_size_and_unrecognized_vector_firmware() {
+    let _session = Session::new();
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("zeff-32x-{}-{unique}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    lock(&OBSERVED).system_directory = Some(CString::new(directory.to_str().unwrap()).unwrap());
+
+    let mut rom = md::rom(b'U', &[0x60fe, 0x4e71], false);
+    rom[0x100..0x110].copy_from_slice(b"SEGA 32X        ");
+    let load_error = || {
+        CoreState::from_rom(&rom, "firmware.32x")
+            .err()
+            .expect("32X firmware should fail validation")
+    };
+    let filename = zeff_firmware::X32_FIRMWARE_FILENAMES[0];
+    let file = directory.join(filename);
+    let missing = load_error();
+    std::fs::write(&file, [0]).unwrap();
+    let wrong_size = load_error();
+    let size = zeff_firmware::X32_FIRMWARE_SIZES[0];
+    std::fs::write(&file, vec![0; size]).unwrap();
+    let unrecognized = load_error();
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(directory).unwrap();
+
+    assert!(missing.to_string().contains(filename));
+    assert_eq!(
+        missing
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::NotFound)
+    );
+    assert_eq!(
+        wrong_size.to_string(),
+        format!("32X firmware {filename} must be {size} bytes")
+    );
+    assert_eq!(
+        unrecognized.to_string(),
+        format!("Unrecognized 32X firmware {filename}")
+    );
 }
 
 #[test]

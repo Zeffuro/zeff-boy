@@ -292,6 +292,7 @@ impl CoreState {
 
     pub fn system_label(&self) -> &'static str {
         match &self.core {
+            ActiveCore::Md(emu) if emu.synthetic_x32().is_some() => "Sega 32X",
             ActiveCore::Md(_) => "Mega Drive / Genesis",
             ActiveCore::Gb(_) => "GB/GBC",
             ActiveCore::Gba(_) => "GBA",

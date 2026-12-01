@@ -7,6 +7,9 @@ impl Bus {
 
     fn peek_sampled(&self, logical: u32) -> Option<SampledByte> {
         let address = logical & BUS_ADDRESS_MASK;
+        if let Some(value) = self.peek_x32(address) {
+            return value.map(SampledByte::unknown);
+        }
         if let Some(value) = self.peek_svp(address) {
             return value.map(SampledByte::unknown);
         }
@@ -81,17 +84,67 @@ impl Bus {
             .map(|input| input.value)
     }
 
+    #[inline(always)]
+    pub(super) fn preflight_cartridge_read(&self, access: BusAccess) -> Result<(), BusError> {
+        if self.cartridge.svp.is_some()
+            || self.cartridge.save.is_some()
+            || self.cartridge.save_latch.is_some()
+            || self.cartridge.download.is_some()
+        {
+            return self.preflight_special_cartridge_read(access);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn preflight_special_cartridge_read(&self, access: BusAccess) -> Result<(), BusError> {
+        self.preflight_svp(access, Direction::Read)?;
+        self.preflight_bounded_odd(access, Direction::Read)?;
+        self.preflight_bounded_switched(access, None)?;
+        self.preflight_save_latch(access, Direction::Read)?;
+        self.preflight_download(access, Direction::Read)
+    }
+
     pub(super) fn read_owned(
         &mut self,
         access: BusAccess,
         input_begin: Option<u64>,
         main_data: bool,
     ) -> Result<InstructionInput, BusError> {
-        self.preflight_svp(access, Direction::Read)?;
-        self.preflight_bounded_odd(access, Direction::Read)?;
-        self.preflight_bounded_switched(access, None)?;
-        self.preflight_save_latch(access, Direction::Read)?;
-        self.preflight_download(access, Direction::Read)?;
+        // A direct pair excludes the cartridge owners checked by the preflights.
+        if access.bus_address < CARTRIDGE_END
+            && self.x32.is_none()
+            && self.tmss.is_none()
+            && let Some([high, low]) = self.cartridge.direct_rom_pair(access.bus_address)
+        {
+            #[cfg(feature = "first-failure-diagnostic")]
+            crate::diagnostic::service_entry(self, access, crate::diagnostic::Callback::Read);
+            let input = instruction_input::selected(access, high, low);
+            self.prefetch =
+                if access.kind == AccessKind::Prefetch && access.lanes == ByteLanes::Both {
+                    Prefetch::Full(input.value)
+                } else {
+                    Prefetch::Empty
+                };
+            return Ok(input);
+        }
+        self.read_owned_fallback(access, input_begin, main_data)
+    }
+
+    #[inline(never)]
+    fn read_owned_fallback(
+        &mut self,
+        access: BusAccess,
+        input_begin: Option<u64>,
+        main_data: bool,
+    ) -> Result<InstructionInput, BusError> {
+        if main_data && let Some(value) = self.read_x32_open_rom(access) {
+            #[cfg(feature = "first-failure-diagnostic")]
+            crate::diagnostic::service_entry(self, access, crate::diagnostic::Callback::Read);
+            return Ok(InstructionInput::unknown(value));
+        }
+        self.preflight_x32(access, None)?;
+        self.preflight_cartridge_read(access)?;
         #[cfg(feature = "first-failure-diagnostic")]
         crate::diagnostic::service_entry(self, access, crate::diagnostic::Callback::Read);
         let undriven = self.closed_sound_read(access);
@@ -123,6 +176,7 @@ impl Bus {
                                 crate::cartridge::sf001::Location::Sram(_)
                             )
                         }))
+                    || self.x32_mapped_prefetch(access)
                     || (WORK_RAM_START..=BUS_ADDRESS_MASK).contains(&access.bus_address)
                     || self
                         .cartridge
@@ -142,6 +196,9 @@ impl Bus {
         access: BusAccess,
         main_data: bool,
     ) -> Result<InstructionInput, BusError> {
+        if let Some(result) = self.read_x32(access) {
+            return result.map(InstructionInput::unknown);
+        }
         if let Some(result) = self.read_svp(access) {
             return result.map(InstructionInput::unknown);
         }

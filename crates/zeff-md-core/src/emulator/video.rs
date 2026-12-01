@@ -45,22 +45,43 @@ impl Emulator {
 
     /// Sized backing storage; present only when `framebuffer_available()` is true.
     pub fn framebuffer(&self) -> &[u8] {
+        if let Some(frame) = self.bus.x32.as_ref().and_then(|m| m.active_frame()) {
+            return frame.0;
+        }
         self.bus.video.framebuffer()
     }
     pub fn framebuffer_available(&self) -> bool {
+        if let Some(frame) = self.bus.x32.as_ref().and_then(|m| m.active_frame()) {
+            return frame.2;
+        }
         self.bus.video.framebuffer_available()
     }
     pub fn framebuffer_dimensions(&self) -> (usize, usize) {
+        if let Some(frame) = self.bus.x32.as_ref().and_then(|m| m.active_frame()) {
+            return (320, frame.1);
+        }
         self.bus.video.dimensions()
     }
     pub fn frame_ready(&self) -> bool {
+        if let Some(frame) = self.bus.x32.as_ref().and_then(|m| m.active_frame()) {
+            return frame.3;
+        }
         self.bus.video.frame_ready()
     }
     pub fn clear_frame_ready(&mut self) {
         self.bus.video.clear_frame_ready();
+        if let Some(model) = &mut self.bus.x32 {
+            model.clear_active_frame_ready();
+        }
     }
     pub fn frame_count(&self) -> u64 {
+        if let Some(frame) = self.bus.x32.as_ref().and_then(|m| m.active_frame()) {
+            return frame.4;
+        }
         self.bus.video.frame_count()
+    }
+    pub fn x32_video_error(&self) -> Option<crate::x32::ActiveVideoError> {
+        self.bus.x32.as_ref().and_then(|m| m.active_video_error())
     }
     pub fn video_error(&self) -> Option<VdpLineError> {
         self.bus.video.raster_error()

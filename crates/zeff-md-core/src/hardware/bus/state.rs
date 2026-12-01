@@ -77,12 +77,21 @@ impl Bus {
             .input
             .read_state(&mut input, candidate.input_state_tick()?, candidate.region)?;
         ensure!(input.is_exhausted(), "trailing MD input state");
-        candidate.validate_state()?;
+        // The 32X tail supplies the RV bit and video clock used by final validation.
+        candidate.validate_state_body(false)?;
         *self = candidate;
         Ok(())
     }
 
     pub(crate) fn validate_state(&self) -> Result<()> {
+        self.validate_state_body(true)
+    }
+    fn validate_state_body(&self, x32_tail_decoded: bool) -> Result<()> {
+        if x32_tail_decoded {
+            self.validate_x32_composition()?;
+        } else {
+            self.validate_x32_during_decode()?;
+        }
         if self.owned.is_some() || self.vdp.is_owned() {
             return self.validate_owned_state();
         }

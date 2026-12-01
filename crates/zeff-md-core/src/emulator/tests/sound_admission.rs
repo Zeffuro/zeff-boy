@@ -324,6 +324,58 @@ fn clock_empty_fault_and_control_boundaries_preserve_original_errors_and_prefetc
 }
 
 #[test]
+fn blocked_sound_materializes_committed_epoch_at_the_next_successful_boundary() {
+    for reset in [false, true] {
+        let mut actual = ready(&[0; 16], Region::NtscUs);
+        position(&mut actual, 300);
+        prepare_epoch(&mut actual);
+        position(&mut actual, 360 - MAIN_CPU_DIVISOR);
+        let mut reference = actual.clone();
+        let start = actual.bus.cpu_clock;
+        pair(&mut actual, &mut reference, start, 1, true, false).unwrap();
+        assert_eq!(actual.sound_cpu.cycles(), 0);
+        assert!(actual.sound_schedule.pending.is_none());
+
+        for machine in [&mut actual, &mut reference] {
+            machine.bus.sound.request(true);
+            machine.bus.sound.set_reset(reset);
+            machine.bus.prefetch = Prefetch::Full(0xa55a);
+        }
+        let start = actual.bus.cpu_clock;
+        pair(&mut actual, &mut reference, start, 0, true, false).unwrap();
+        assert!(matches!(
+            pair(
+                &mut actual,
+                &mut reference,
+                CpuClocks(start.0 + 1),
+                1,
+                true,
+                false
+            ),
+            Err(BusError::ClockMismatch { .. })
+        ));
+        assert_eq!(actual.sound_cpu.cycles(), 0);
+        assert!(!actual.bus.sound.granted);
+        assert_eq!(actual.bus.prefetch, Prefetch::Full(0xa55a));
+
+        pair(&mut actual, &mut reference, start, 1, true, false).unwrap();
+        assert_eq!(actual.sound_cpu.cycles(), 4);
+        assert_eq!(actual.bus.sound.granted, !reset);
+        assert_eq!(
+            actual.bus.prefetch,
+            if reset {
+                Prefetch::Full(0xa55a)
+            } else {
+                Prefetch::Empty
+            }
+        );
+        let start = actual.bus.cpu_clock;
+        pair(&mut actual, &mut reference, start, 1, false, false).unwrap();
+        assert_eq!(actual.sound_cpu.cycles(), 4);
+    }
+}
+
+#[test]
 fn pending_mode_publication_and_due_next_bank_or_fault_preserve_preparation() {
     for (index, value) in [(1u8, 0x24u8), (12, 0x81)] {
         let mut actual = ready(&[0; 32], Region::NtscUs);

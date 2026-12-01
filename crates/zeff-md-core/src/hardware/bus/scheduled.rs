@@ -12,6 +12,7 @@ pub(crate) mod reset_entry;
 mod rmw;
 mod svp;
 mod write;
+mod x32;
 pub(crate) use compact::{CompactBus, expand_fault};
 
 #[cfg(test)]
@@ -56,34 +57,49 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
         }
     }
 
+    #[inline(always)]
     fn wait_external_dma(&mut self, waits: &mut u32) -> Result<(), BusError> {
-        if let Some((clocks, release)) = self.bus.external_dma_wait()? {
-            let total = waits.checked_add(clocks).ok_or(BusError::ClockOverflow)?;
-            let begin = self.bus.now.get();
-            let sound_irq = self.bus.sound_interrupt();
-            self.bus
-                .advance_main_cycle(self.bus.cpu_clock, clocks, false)?;
-            self.bus.prefetch = Prefetch::Empty;
-            self.schedule.advance_owned(
-                self.cpu,
-                &mut self.bus.sound,
-                &mut self.bus.cartridge,
-                &mut self.bus.ram,
-                (
-                    SoundInterval {
-                        sound_irq: Some(&sound_irq),
-                        audio: &mut self.bus.audio,
-                        ticks: begin..self.bus.now.get(),
-                        occupied: &[Reservation {
-                            requester: Requester::VDP,
-                            ticks: begin..release,
-                        }],
-                    },
-                    &mut self.capture,
-                ),
-            );
-            *waits = total;
-        }
+        let Some((clocks, release)) = self.bus.external_dma_wait()? else {
+            return Ok(());
+        };
+        self.advance_external_dma_wait(waits, clocks, release)
+    }
+
+    #[inline(never)]
+    fn advance_external_dma_wait(
+        &mut self,
+        waits: &mut u32,
+        clocks: u32,
+        release: u64,
+    ) -> Result<(), BusError> {
+        let total = waits.checked_add(clocks).ok_or(BusError::ClockOverflow)?;
+        let begin = self.bus.now.get();
+        let sound_irq = self.bus.sound_interrupt();
+        self.bus
+            .advance_main_cycle(self.bus.cpu_clock, clocks, false)?;
+        self.bus.prefetch = Prefetch::Empty;
+        let map = self.bus.x32_sound_rom_map();
+        self.schedule.advance_owned(
+            self.cpu,
+            &mut self.bus.sound,
+            &mut self.bus.cartridge,
+            &mut self.bus.ram,
+            (
+                SoundInterval {
+                    sound_irq: Some(&sound_irq),
+                    audio: &mut self.bus.audio,
+                    ticks: begin..self.bus.now.get(),
+                    occupied: &[Reservation {
+                        requester: Requester::VDP,
+                        ticks: begin..release,
+                    }],
+                },
+                map,
+                self.bus.x32.as_deref_mut(),
+                &mut self.capture,
+            ),
+        );
+        *waits = total;
         Ok(())
     }
     pub fn advance_machine(&mut self, ticks: u64) -> Result<(), BusError> {
@@ -132,22 +148,39 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
     ) -> Result<(), BusError> {
         let begin = self.bus.now.get();
         let external = self.bus.external_dma_wait()?.map(|(_, release)| release);
-        let local_pending = external.is_none()
-            && !self.bus.audio.trace.is_enabled()
-            && begin
+        let local_end = if external.is_none() && !self.bus.audio.trace.is_enabled() {
+            begin
                 .checked_add(u64::from(clocks) * MAIN_CPU_DIVISOR)
-                .is_some_and(|end| begin < end && self.schedule.local_pending_after(end));
-        let sound_irq = (!local_pending).then(|| self.bus.sound_interrupt());
-        let sound_active = !self.bus.sound.reset_asserted && !self.bus.sound.granted;
-        self.bus.advance_main_cycle(start, clocks, acknowledge)?;
-        if clocks != 0 && sound_active && !retain_prefetch {
-            self.bus.prefetch = Prefetch::Empty;
-        }
-        let local = if let Some(sound_irq) = sound_irq.as_ref() {
-            self.advance_sound(begin, occupied, external, sound_irq)
+                .filter(|end| begin < *end)
         } else {
+            None
+        };
+        let blocked_boundary = self.bus.x32.is_none()
+            && local_end.is_some()
+            && self.schedule.blocked_boundary(&self.bus.sound);
+        let local_sound =
+            blocked_boundary || local_end.is_some_and(|end| self.schedule.local_pending_after(end));
+        let sound_active = !self.bus.sound.reset_asserted && !self.bus.sound.granted;
+        let advance = |bus: &mut Bus| -> Result<(), BusError> {
+            bus.advance_main_cycle(start, clocks, acknowledge)?;
+            if clocks != 0 && sound_active && !retain_prefetch {
+                bus.prefetch = Prefetch::Empty;
+            }
+            Ok(())
+        };
+        let local = if local_sound {
+            advance(self.bus)?;
+            if blocked_boundary {
+                self.schedule
+                    .materialize_epoch(self.cpu, &self.bus.sound, &mut self.capture);
+                self.bus.sound.complete_boundary();
+            }
             self.bus.audio.request_advance_to(self.bus.now.get());
             true
+        } else {
+            let sound_irq = self.bus.sound_interrupt();
+            advance(self.bus)?;
+            self.advance_sound(begin, occupied, external, &sound_irq)
         };
         if retain_prefetch && (!local || external.is_some()) {
             self.bus.prefetch = Prefetch::Empty;
@@ -178,6 +211,7 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
             (false, true) => &reservation[1..],
             (false, false) => &[],
         };
+        let map = self.bus.x32_sound_rom_map();
         let mut interval = SoundInterval::new(begin..self.bus.now.get(), &mut self.bus.audio);
         interval.occupied = occupied;
         interval.sound_irq = Some(sound_irq);
@@ -186,7 +220,12 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
             &mut self.bus.sound,
             &mut self.bus.cartridge,
             &mut self.bus.ram,
-            (interval, &mut self.capture),
+            (
+                interval,
+                map,
+                self.bus.x32.as_deref_mut(),
+                &mut self.capture,
+            ),
         )
     }
 
@@ -208,8 +247,6 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
         request: VdpTransferRequest,
         ports: &mut TransferPorts,
     ) -> CycleResult<(), BusError> {
-        ports.receipt = None;
-        ports.vdp = VdpTransfer::default();
         let direction = request.direction();
         let mut waits = 0;
         let result = (|| {
@@ -223,17 +260,22 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
                 return Err(BusError::ClockOverflow);
             }
             self.wait_external_dma(&mut waits)?;
-            self.wait_svp_main(&mut waits)?;
+            if self.bus.cartridge.svp.is_some() {
+                self.wait_svp_main(&mut waits)?;
+            }
             let begin = self.bus.now.get();
             let release = self
                 .schedule
                 .pending
                 .as_ref()
                 .and_then(|pending| pending.reservation())
-                .filter(|slot| slot.requester != Requester::MAIN)
-                .map_or(begin, |slot| slot.ticks.end.max(begin));
-            let delay = u32::try_from((release - begin).div_ceil(MAIN_CPU_DIVISOR))
-                .map_err(|_| BusError::ClockOverflow)?;
+                .map_or(0, |slot| slot.ticks.end);
+            let delay = if release > begin {
+                u32::try_from((release - begin).div_ceil(MAIN_CPU_DIVISOR))
+                    .map_err(|_| BusError::ClockOverflow)?
+            } else {
+                0
+            };
             let clocks = u64::from(delay) + u64::from(TRANSFER_CLOCKS);
             self.bus
                 .cpu_clock
@@ -250,6 +292,7 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
                     .advance_main_cycle(self.bus.cpu_clock, delay, false)?;
                 waits = total;
                 self.bus.prefetch = Prefetch::Empty;
+                let map = self.bus.x32_sound_rom_map();
                 self.schedule.advance_owned(
                     self.cpu,
                     &mut self.bus.sound,
@@ -265,6 +308,8 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
                                 ticks: release..end,
                             }],
                         },
+                        map,
+                        self.bus.x32.as_deref_mut(),
                         &mut self.capture,
                     ),
                 );
@@ -272,7 +317,8 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
             if direction == Direction::Write {
                 ports.receipt = self.bus.prepare_zero_fill_transfer(access)?;
             }
-            ports.vdp = self.bus.begin_vdp_transfer(access, request)?;
+            self.bus
+                .begin_vdp_transfer(access, request, &mut ports.vdp)?;
             self.advance_main_cycle_observed(
                 self.bus.cpu_clock,
                 TRANSFER_CLOCKS,

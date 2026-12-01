@@ -1,11 +1,12 @@
 use super::{HeadlessOptions, ReplayPlayer, endpoint};
 use crate::emu_backend::{ActiveSystem, BackendLoadConfig, load_backend_from_rom_source};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(in crate::cli::headless_runner) fn run_md_replay_headless(
     source: &Path,
     path: &Path,
     bytes: Option<Vec<u8>>,
+    firmware_search_dirs: Vec<PathBuf>,
     opts: &HeadlessOptions,
 ) -> anyhow::Result<()> {
     validate_md_replay_options(opts)?;
@@ -17,6 +18,7 @@ pub(in crate::cli::headless_runner) fn run_md_replay_headless(
         bytes,
         BackendLoadConfig {
             apply_mods: opts.apply_mods,
+            firmware_search_dirs,
             md_region: opts.md_region,
             md_timing: opts.md_timing.unwrap_or_default(),
             md_controller: opts

@@ -63,8 +63,9 @@ impl State {
         if self.dma != Some(dma::Phase::External) {
             return Ok(None);
         }
-        let mut state = self.clone();
-        while state.dma == Some(dma::Phase::External) {
+        let mut prepared = data::Prepared::new(self);
+        while prepared.state.dma == Some(dma::Phase::External) {
+            let state = &prepared.state;
             let fetch = if state.fifo.is_full() {
                 None
             } else {
@@ -88,10 +89,8 @@ impl State {
                 .chain(consume)
                 .min()
                 .expect("external DMA progress");
-            state = state
-                .prepare_chunk_to_from(next, region, false, memory, Some(source))?
-                .state;
+            prepared.advance_chunk_to_from(next, region, false, memory, Some(source))?;
         }
-        Ok(Some(state.now()))
+        Ok(Some(prepared.state.now()))
     }
 }

@@ -213,6 +213,7 @@ impl Bus {
                     word,
                     self.region,
                     VdpDmaSource::from_cartridge(&self.cartridge, &self.ram)
+                        .with_x32_cart(self.x32.as_deref())
                         .with_tmss(self.tmss.as_ref()),
                 )
                 .map(|_| ());
@@ -289,11 +290,13 @@ impl Bus {
         Ok(())
     }
 
+    #[inline]
     pub(super) fn preflight_vdp_read(&self, access: BusAccess) -> Result<(), BusError> {
+        if access.bus_address & VDP_DECODE_MASK != VDP_DECODE_VALUE {
+            return Ok(());
+        }
         self.preflight_vdp_transfer(access, Direction::Read)?;
-        if access.bus_address & VDP_DECODE_MASK == VDP_DECODE_VALUE
-            && Self::ordinary_vdp_control(access)
-        {
+        if Self::ordinary_vdp_control(access) {
             self.vdp
                 .preflight_main_status()
                 .map_err(BusError::VdpPort)?;
@@ -301,17 +304,29 @@ impl Bus {
         Ok(())
     }
 
+    #[inline(always)]
     pub(super) fn begin_vdp_transfer(
         &mut self,
         access: BusAccess,
         request: VdpTransferRequest,
-    ) -> Result<VdpTransfer, BusError> {
-        let direction = request.direction();
+        transfer: &mut VdpTransfer,
+    ) -> Result<(), BusError> {
         if access.bus_address & VDP_DECODE_MASK != VDP_DECODE_VALUE
             || access.bus_address & VDP_PORT_MASK > VDP_HV_END
         {
-            return Ok(VdpTransfer::default());
+            return Ok(());
         }
+        self.begin_vdp_port_transfer(access, request, transfer)
+    }
+
+    #[inline(never)]
+    fn begin_vdp_port_transfer(
+        &mut self,
+        access: BusAccess,
+        request: VdpTransferRequest,
+        transfer: &mut VdpTransfer,
+    ) -> Result<(), BusError> {
+        let direction = request.direction();
         self.cpu_clock
             .0
             .checked_add(u64::from(TRANSFER_CLOCKS))
@@ -327,26 +342,21 @@ impl Bus {
             self.vdp
                 .begin_main_data(self.now, direction == Direction::Write)
                 .map_err(BusError::VdpPort)?;
-            return Ok(VdpTransfer {
-                data_started: self.vdp.has_main_data(),
-                control: None,
-            });
+            transfer.data_started = self.vdp.has_main_data();
+            return Ok(());
         }
         if !Self::ordinary_vdp_control(access) {
             self.vdp.retire_timed_port_history();
-            return Ok(VdpTransfer::default());
+            return Ok(());
         }
-        let started = VdpTransfer {
-            data_started: false,
-            control: match request {
-                VdpTransferRequest::Read => None,
-                VdpTransferRequest::Write(value) => Some(MainControlWrite {
-                    access,
-                    value,
-                    begin: self.now,
-                    end,
-                }),
-            },
+        let control = match request {
+            VdpTransferRequest::Read => None,
+            VdpTransferRequest::Write(value) => Some(MainControlWrite {
+                access,
+                value,
+                begin: self.now,
+                end,
+            }),
         };
         let result = match direction {
             Direction::Read => self.vdp.begin_timed_status(self.now, end, self.region),
@@ -359,8 +369,11 @@ impl Bus {
             ))
         ) && self.vdp.retire_unready_main_port()
         {
-            return Ok(started);
+            transfer.control = control;
+            return Ok(());
         }
-        result.map(|()| started).map_err(BusError::VdpPort)
+        result.map_err(BusError::VdpPort)?;
+        transfer.control = control;
+        Ok(())
     }
 }

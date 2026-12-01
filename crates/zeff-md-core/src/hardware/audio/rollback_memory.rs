@@ -20,6 +20,7 @@ impl Audio {
             mutes: _,
             fm_mutes: _,
             output: _,
+            pwm_output,
             trace,
             trace_origin: _,
             samples,
@@ -27,6 +28,9 @@ impl Audio {
             len: _,
         } = self;
         into.boxed(samples.as_ref(), K::AudioSamples)?;
+        if let Some(output) = pwm_output {
+            into.payload(K::AudioPwmFilter, 1, size_of_val(output.as_ref()))?;
+        }
         let capacity = trace.retained_event_capacity();
         if capacity != 0 {
             into.payload(

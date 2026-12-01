@@ -17,7 +17,10 @@ impl DebugSavePorts {
 
 impl Emulator {
     pub fn debug_save_ports(&self) -> Option<DebugSavePorts> {
-        if self.bus.tmss.is_some() || !self.bus.cartridge.timed_save_owner() {
+        if self.bus.x32.is_some()
+            || self.bus.tmss.is_some()
+            || !self.bus.cartridge.timed_save_owner()
+        {
             return None;
         }
         let save = self.bus.cartridge.save.as_ref()?;

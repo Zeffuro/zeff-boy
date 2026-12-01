@@ -2,8 +2,10 @@ use super::*;
 use anyhow::{Result, ensure};
 use zeff_emu_common::save_state::{StateReader, StateWriter};
 
+const OUTPUT_BYTES: usize = output::HISTORY * 16 + 16 + 8 + 1;
+const PWM_TAG: &[u8; 8] = b"X32PWMA1";
 pub(crate) const MAX_FRONTEND_AUDIO_BYTES: usize =
-    4 + 3 + 24 + output::HISTORY * 16 + 16 + 8 + 1 + 4 + SAMPLE_CAPACITY * 4;
+    4 + 3 + 24 + OUTPUT_BYTES + 4 + SAMPLE_CAPACITY * 4;
 
 fn mask<const N: usize>(mutes: [bool; N]) -> u8 {
     mutes
@@ -19,6 +21,15 @@ fn read_mask<const N: usize>(reader: &mut StateReader<'_>) -> Result<[bool; N]> 
 }
 
 impl Audio {
+    pub(crate) fn frontend_size_limit(&self) -> usize {
+        MAX_FRONTEND_AUDIO_BYTES
+            + if self.pwm_output.is_some() {
+                PWM_TAG.len() + OUTPUT_BYTES
+            } else {
+                0
+            }
+    }
+
     pub(crate) fn write_frontend_state(&self, writer: &mut StateWriter) -> Result<()> {
         assert!(self.deferred.is_none(), "canonical frontend audio state");
         writer.write_u32(self.sample_rate);
@@ -34,6 +45,10 @@ impl Audio {
             for sample in self.samples[(self.head + index) % SAMPLE_CAPACITY] {
                 writer.write_u16(sample as u16);
             }
+        }
+        if let Some(output) = &self.pwm_output {
+            writer.write_bytes(PWM_TAG);
+            output.write_frontend_state(writer);
         }
         Ok(())
     }
@@ -76,6 +91,27 @@ impl Audio {
                 *sample = reader.read_u16()? as i16;
             }
         }
+        let pwm = if reader.is_exhausted() {
+            None
+        } else {
+            let mut tag = [0; 8];
+            reader.read_exact(&mut tag)?;
+            ensure!(
+                &tag == PWM_TAG && self.pwm_output.is_some(),
+                "unexpected 32X PWM output"
+            );
+            let output = Output::read_frontend_state(reader)?;
+            let expected = if generation {
+                self.pwm_output.as_ref().unwrap().level()
+            } else {
+                [0; 2]
+            };
+            ensure!(
+                generation != self.generation_enabled || output.level() == expected,
+                "32X PWM output level mismatch"
+            );
+            Some(output)
+        };
         ensure!(reader.is_exhausted(), "trailing MD frontend audio data");
         if rate == self.sample_rate
             && generation == self.generation_enabled
@@ -87,6 +123,9 @@ impl Audio {
             self.samples = samples;
             self.head = 0;
             self.len = count;
+            if let Some(pwm) = pwm {
+                **self.pwm_output.as_mut().unwrap() = pwm;
+            }
         }
         Ok(())
     }

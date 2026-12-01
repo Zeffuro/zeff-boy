@@ -58,6 +58,7 @@ pub enum Outcome {
     UnqualifiedCartridgeReset { address: u32 },
     ClockOverflow,
     ClockMismatch { expected: u64, actual: u64 },
+    X32BusError { address: u32, direction: Direction },
     SvpBusError { address: u32, direction: Direction },
     VdpScheduleError,
     VdpPortError,
@@ -407,6 +408,12 @@ impl TraceError for BusError {
             Self::UnqualifiedCartridgeReset { address } => {
                 Outcome::UnqualifiedCartridgeReset { address: *address }
             }
+            Self::X32 {
+                address, direction, ..
+            } => Outcome::X32BusError {
+                address: *address,
+                direction: *direction,
+            },
             Self::Svp {
                 address, direction, ..
             } => Outcome::SvpBusError {

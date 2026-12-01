@@ -363,3 +363,40 @@ fn compact_publication_preserves_register_clock_reversal_and_clears_every_pendin
         assert_eq!(compact.pending_publication(), None);
     }
 }
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn current_scroll_deadline_matches_field_projection() {
+    let region = Region::NtscUs;
+    for (epoch, offsets) in [
+        (37, [0, 3151, 3152, 3190, 3197, H32_LINE_TICKS]),
+        (u64::MAX - 3197, [0, 3151, 3152, 3190, 3196, 3197]),
+    ] {
+        for offset in offsets {
+            let at = MasterTicks::new(epoch + offset);
+            for size in [None, Some(0), Some(1), Some(0x80), Some(H40_CLOCK_MASK)] {
+                let registers = raw_registers(epoch, at.get(), Some(MODE5_ENABLE), size, None);
+                let mut timing = VdpVerticalTiming::at_counters_zero(MasterTicks::new(epoch));
+                timing.field.updated_at = at;
+                timing.blank = Some(blank_mode::BlankHistory::new(MasterTicks::new(epoch)));
+                let expected = timing
+                    .scroll_fetch_at(at, region, &registers)
+                    .and_then(|fetch| {
+                        if fetch > at {
+                            Ok(fetch)
+                        } else {
+                            fetch
+                                .get()
+                                .checked_add(H32_LINE_TICKS)
+                                .map(MasterTicks::new)
+                                .ok_or(VdpTimingError::ClockOverflow)
+                        }
+                    });
+                assert_eq!(
+                    timing.next_scroll_deadline(at, region, &registers),
+                    expected
+                );
+            }
+        }
+    }
+}

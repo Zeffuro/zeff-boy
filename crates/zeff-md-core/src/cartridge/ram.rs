@@ -12,6 +12,8 @@ mod latched;
 mod mapping;
 mod reserved_switched;
 mod state;
+mod x32_parallel;
+mod x32_serial;
 #[cfg(test)]
 pub(crate) use expansion_bytes::fixture_rom as expansion_save_fixture;
 #[cfg(test)]
@@ -46,6 +48,9 @@ pub(super) enum OddSaveLayout {
     BoundedParallel2048,
     SplitSerial512,
     HeaderlessOddKiB8,
+    X32Parallel512,
+    X32ParallelKiB32,
+    X32SerialMicrochip24Lc02B,
 }
 
 impl OddSaveLayout {
@@ -55,18 +60,18 @@ impl OddSaveLayout {
             Self::ReservedSwitchedRom => 0,
             Self::BoundedOdd2400 => 2400,
             Self::Serial128 => 128,
-            Self::Serial256 | Self::SplitSerial256 => 256,
+            Self::Serial256 | Self::SplitSerial256 | Self::X32SerialMicrochip24Lc02B => 256,
             Self::SplitSerial2048
             | Self::Parallel2048
             | Self::BoundedParallel2048
             | Self::BoundedSwitchedBytes2048 => 2048,
-            Self::Bytes512 | Self::SplitSerial512 => 512,
+            Self::Bytes512 | Self::SplitSerial512 | Self::X32Parallel512 => 512,
             Self::KiB8
             | Self::FixedOddKiB8
             | Self::HeaderlessOddKiB8
             | Self::SplitSerial8192
             | Self::BoundedSwitchedOddKiB8 => 8192,
-            Self::KiB32 | Self::BoundedSplitKiB32 => 32768,
+            Self::KiB32 | Self::BoundedSplitKiB32 | Self::X32ParallelKiB32 => 32768,
         }
     }
 
@@ -230,6 +235,9 @@ impl SaveMemory {
     }
 
     pub fn contains(&self, address: u32) -> bool {
+        if let Some(domain) = self.x32_save_domain(address) {
+            return domain;
+        }
         if self.expansion_bytes() {
             return expansion_bytes::domain(address);
         }
@@ -257,7 +265,8 @@ impl SaveMemory {
     }
 
     pub fn banked_readable(&self) -> bool {
-        !self.expansion_bytes()
+        !self.x32_save_owner()
+            && !self.expansion_bytes()
             && !self.partial_switched()
             && (self.bounded_split()
                 || self.switched && (self.serial.is_none() || self.rom_visible())
@@ -269,6 +278,9 @@ impl SaveMemory {
     }
 
     fn validate_state_inner(&self, fixed_latch: bool) -> Result<()> {
+        if let Some(result) = self.validate_x32_save() {
+            return result;
+        }
         if self.expansion_bytes() {
             self.validate_expansion_bytes()?;
         }
@@ -360,6 +372,9 @@ impl SaveMemory {
     }
 
     pub fn validate_rom_profile(&self, rom: &[u8]) -> Result<()> {
+        if let Some(result) = self.validate_x32_save_rom(rom) {
+            return result;
+        }
         ensure!(
             self.expansion_bytes() == expansion_bytes::detect(rom),
             "MD expansion save profile differs from ROM"
@@ -460,6 +475,9 @@ impl SaveMemory {
     }
 
     pub fn serial_read(&self, address: u32) -> Option<u16> {
+        if self.x32_serial_profile() {
+            return None;
+        }
         self.serial
             .as_ref()
             .filter(|_| !self.rom_visible() && self.contains(address))
@@ -474,6 +492,9 @@ impl SaveMemory {
         now: u64,
         master_hz: u64,
     ) -> bool {
+        if self.x32_serial_profile() {
+            return false;
+        }
         let Some(serial) = &mut self.serial else {
             return false;
         };
@@ -585,7 +606,10 @@ fn switching_profile(rom: &[u8], layout: OddSaveLayout) -> bool {
         | OddSaveLayout::SplitSerial8192
         | OddSaveLayout::Parallel2048
         | OddSaveLayout::BoundedParallel2048
-        | OddSaveLayout::BoundedSplitKiB32 => false,
+        | OddSaveLayout::BoundedSplitKiB32
+        | OddSaveLayout::X32Parallel512
+        | OddSaveLayout::X32ParallelKiB32
+        | OddSaveLayout::X32SerialMicrochip24Lc02B => false,
     }
 }
 

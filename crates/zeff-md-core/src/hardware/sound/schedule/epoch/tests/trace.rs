@@ -20,7 +20,7 @@ pub(super) fn traced(
         &mut rig.memory,
         &mut rig.cartridge,
         &mut rig.ram,
-        (interval, &mut continuation.attach(output)),
+        (interval, None, None, &mut continuation.attach(output)),
     );
 }
 
@@ -32,7 +32,12 @@ pub(super) fn normal(rig: &mut Rig, begin: u64, end: u64, occupied: &[Reservatio
         &mut rig.memory,
         &mut rig.cartridge,
         &mut rig.ram,
-        (interval, &mut crate::sound_trace::NoSoundCapture),
+        (
+            interval,
+            None,
+            None,
+            &mut crate::sound_trace::NoSoundCapture,
+        ),
     );
 }
 

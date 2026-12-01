@@ -25,7 +25,7 @@ pub enum WarmResetError {
 
 impl Emulator {
     pub fn check_warm_reset(&self) -> Result<(), WarmResetRejection> {
-        if self.bus.tmss.is_some() || self.bus.cartridge.svp.is_some() {
+        if self.bus.tmss.is_some() || self.bus.cartridge.svp.is_some() || self.bus.x32.is_some() {
             return Err(WarmResetRejection::CartridgeOwner);
         }
         if self.bus.owned.is_some() {
@@ -190,6 +190,9 @@ impl Emulator {
         &mut self,
         capture: &mut C,
     ) -> Result<FetchedInstruction, SoundFault> {
+        if self.bus.x32.is_some() {
+            return Err(SoundFault::ExpansionUnavailable);
+        }
         if self.concurrent_sound {
             return Err(SoundFault::ConcurrentSchedulingEnabled);
         }

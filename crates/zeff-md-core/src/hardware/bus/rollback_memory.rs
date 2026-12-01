@@ -8,6 +8,7 @@ impl Bus {
     ) -> anyhow::Result<()> {
         let Self {
             region: _,
+            x32: _,
             tmss: _,
             cartridge,
             ram,
