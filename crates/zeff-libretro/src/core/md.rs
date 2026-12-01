@@ -35,7 +35,21 @@ pub(super) fn load(data: &[u8], sample_rate: u32, requires_32x: bool) -> anyhow:
     Ok(emu)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_X32_FIRMWARE: std::cell::Cell<Option<Firmware>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn set_test_x32_firmware(firmware: Firmware) {
+    assert!(TEST_X32_FIRMWARE.replace(Some(firmware)).is_none());
+}
+
 fn load_32x_firmware() -> anyhow::Result<Firmware> {
+    #[cfg(test)]
+    if let Some(firmware) = TEST_X32_FIRMWARE.take() {
+        return Ok(firmware);
+    }
     let mut directory: *const c_char = std::ptr::null();
     ensure!(
         crate::callbacks::env_cmd(
