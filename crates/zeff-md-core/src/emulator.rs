@@ -22,6 +22,7 @@ pub enum MachineFault {
     Sound(SoundFault),
     Input(crate::InputFault),
     PreciseTiming(String),
+    X32Clock(crate::x32::PostInstructionClockError),
 }
 impl From<TimingFault<BusError>> for MachineFault {
     fn from(fault: TimingFault<BusError>) -> Self {
@@ -97,6 +98,9 @@ mod save_ram;
 mod sound;
 mod sound_trace;
 mod svp;
+mod x32;
+#[cfg(test)]
+pub(crate) use x32::tests::communication_bridge_contract;
 mod tmss;
 pub use sound::{WarmResetError, WarmResetFailure, WarmResetRejection, WarmResetReport};
 #[cfg(test)]
@@ -160,6 +164,7 @@ impl Emulator {
         observer: &mut impl CpuOperation<Output = TimedOutcome>,
         capture: &mut C,
     ) -> Result<MachineStep, MachineFault> {
+        self.preflight_post_instruction_clock()?;
         if let Some(fault) = self.input_fault() {
             return Err(MachineFault::Input(fault));
         }
@@ -362,6 +367,9 @@ impl Reset for Emulator {
             return;
         }
         self.invalidate_audio_trace(zeff_emu_common::audio_trace::AudioTraceInvalidation::Reset);
+        if let Some(model) = &mut self.bus.x32 {
+            model.reset_synthetic();
+        }
         if let Some(svp) = &mut self.bus.cartridge.svp {
             svp.reset_synthetic();
         }
@@ -417,7 +425,18 @@ impl Reset for Emulator {
         self.bus.input.power_on();
         self.sound_cpu.reset();
         self.sound_schedule = Default::default();
+        self.sound_schedule.x32_local_only = self
+            .bus
+            .x32
+            .as_ref()
+            .is_some_and(|model| model.has_main_boundary());
+        self.sound_schedule.x32_mapped_rom = self
+            .bus
+            .x32
+            .as_ref()
+            .is_some_and(|model| model.has_mapped_sound_rom());
         self.restart_cpu().expect("validated cartridge restart");
+        self.rebase_post_instruction_clock();
     }
 }
 

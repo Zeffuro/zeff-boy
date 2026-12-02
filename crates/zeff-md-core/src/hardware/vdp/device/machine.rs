@@ -24,6 +24,8 @@ mod diagnostic;
 mod long;
 #[path = "state.rs"]
 mod state;
+#[path = "x32_dma.rs"]
+mod x32_dma;
 
 #[cfg(test)]
 #[path = "tests.rs"]
@@ -466,15 +468,13 @@ impl Vdp {
             }
             return Ok(());
         }
-        let prepared = match self
-            .state
-            .prepare_to_from(at, region, false, &self.memory, source)
-        {
+        let mut prepared = data::Prepared::new(&self.state);
+        match prepared.advance_to_from(at, region, false, &self.memory, source) {
             Err(VdpScheduleError::Dma(super::super::VdpDmaError::BatchFull)) => {
                 return self.advance_dma_from(at, region, false, source).map(|_| ());
             }
             result => result?,
-        };
+        }
         self.publish(prepared);
         Ok(())
     }
@@ -486,14 +486,15 @@ impl Vdp {
     ) -> Result<u8, VdpScheduleError> {
         self.require_legacy()?;
         self.invalidate_interval();
-        let prepared = match self.state.prepare_to(at, region, true, &self.memory) {
+        let mut prepared = data::Prepared::new(&self.state);
+        match prepared.advance_to_from(at, region, true, &self.memory, None) {
             Err(VdpScheduleError::Dma(super::super::VdpDmaError::BatchFull)) => {
                 return self
                     .advance_dma_to(at, region, true)
                     .map(|level| level.unwrap());
             }
             result => result?,
-        };
+        }
         let level = prepared.level;
         self.publish(prepared);
         Ok(level.unwrap())

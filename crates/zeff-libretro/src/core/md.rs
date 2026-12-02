@@ -1,29 +1,92 @@
 use super::{ActiveCore, CoreState};
+use anyhow::{Context, ensure};
+use std::ffi::{CStr, c_char};
+use std::io::Read;
+use std::path::Path;
 use zeff_emu_common::memory::{MemoryRegionDescriptor, MemoryRegionKind, resolve_memory_region};
+use zeff_firmware::{X32_FIRMWARE_FILENAMES, X32_FIRMWARE_SIZES, matches_32x_firmware};
+use zeff_md_core::x32::{Firmware, is_cartridge};
 use zeff_md_core::{CartridgeHeader, ControllerKind, ControllerPort, Emulator, LoadConfig};
 
-pub(super) fn load(data: &[u8], sample_rate: u32) -> anyhow::Result<Emulator> {
-    anyhow::ensure!(
+pub(super) fn load(data: &[u8], sample_rate: u32, requires_32x: bool) -> anyhow::Result<Emulator> {
+    ensure!(
         data.len() <= zeff_md_core::constants::MAX_CARTRIDGE_SIZE,
         "Mega Drive cartridge exceeds the supported 4 MiB limit"
     );
     let console = data.get(0x100..0x110).unwrap_or_default();
-    anyhow::ensure!(
-        !console.windows(3).any(|bytes| bytes == b"32X")
-            && !console.windows(2).any(|bytes| bytes == b"CD"),
-        "Mega Drive expansion media is not supported"
+    ensure!(
+        !console.windows(2).any(|bytes| bytes == b"CD"),
+        "Sega CD media is not supported"
     );
-    let region = CartridgeHeader::preferred_region_for_rom(data).unwrap_or_default();
-    let mut emu = Emulator::new(
-        data.to_vec(),
-        LoadConfig {
-            region,
-            concurrent_sound: true,
-        },
-    )
-    .map_err(|error| anyhow::anyhow!("Invalid Mega Drive cartridge: {error:?}"))?;
+    let is_32x = is_cartridge(data);
+    ensure!(!requires_32x || is_32x, "Invalid 32X cartridge header");
+    let config = LoadConfig {
+        region: CartridgeHeader::preferred_region_for_rom(data).unwrap_or_default(),
+        concurrent_sound: true,
+    };
+    let mut emu = if is_32x {
+        Emulator::new_x32_cartridge(data.to_vec(), config, load_32x_firmware()?)
+            .context("Invalid 32X cartridge")?
+    } else {
+        Emulator::new(data.to_vec(), config)
+            .map_err(|error| anyhow::anyhow!("Invalid Mega Drive cartridge: {error:?}"))?
+    };
     emu.set_sample_rate(sample_rate);
     Ok(emu)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_X32_FIRMWARE: std::cell::Cell<Option<Firmware>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn set_test_x32_firmware(firmware: Firmware) {
+    assert!(TEST_X32_FIRMWARE.replace(Some(firmware)).is_none());
+}
+
+fn load_32x_firmware() -> anyhow::Result<Firmware> {
+    #[cfg(test)]
+    if let Some(firmware) = TEST_X32_FIRMWARE.take() {
+        return Ok(firmware);
+    }
+    let mut directory: *const c_char = std::ptr::null();
+    ensure!(
+        crate::callbacks::env_cmd(
+            crate::api::RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY,
+            std::ptr::from_mut(&mut directory).cast(),
+        ) && !directory.is_null(),
+        "32X firmware requires a frontend system directory"
+    );
+    let directory = unsafe { CStr::from_ptr(directory) }
+        .to_str()
+        .context("Invalid frontend system directory for 32X firmware")?;
+    ensure!(
+        !directory.is_empty(),
+        "32X firmware requires a frontend system directory"
+    );
+    let directory = Path::new(directory);
+    let read = |index: usize| -> anyhow::Result<Vec<u8>> {
+        let filename = X32_FIRMWARE_FILENAMES[index];
+        let size = X32_FIRMWARE_SIZES[index];
+        let path = directory.join(filename);
+        let file = std::fs::File::open(&path)
+            .with_context(|| format!("Opening 32X firmware {}", path.display()))?;
+        let mut bytes = Vec::with_capacity(size + 1);
+        file.take((size + 1) as u64)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("Reading 32X firmware {}", path.display()))?;
+        ensure!(
+            bytes.len() == size,
+            "32X firmware {filename} must be {size} bytes"
+        );
+        ensure!(
+            matches_32x_firmware(index, &bytes),
+            "Unrecognized 32X firmware {filename}"
+        );
+        Ok(bytes)
+    };
+    Firmware::new(read(0)?, read(1)?, read(2)?)
 }
 
 pub(super) fn set_input(emu: &mut Emulator, port: ControllerPort, buttons: u8, dpad: u8) {

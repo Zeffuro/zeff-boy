@@ -36,10 +36,21 @@ impl Emulator {
 
     pub fn set_sample_rate(&mut self, rate: u32) {
         self.bus.audio.set_sample_rate(rate);
+        self.restart_pwm_output();
     }
 
     pub fn set_apu_sample_generation_enabled(&mut self, enabled: bool) {
+        let changed = self.bus.audio.sample_generation_enabled() != enabled;
         self.bus.audio.set_sample_generation_enabled(enabled);
+        if changed {
+            self.restart_pwm_output();
+        }
+    }
+
+    pub(super) fn restart_pwm_output(&mut self) {
+        if let Some(model) = &self.bus.x32 {
+            self.bus.audio.restart_pwm_output(model.pwm_level());
+        }
     }
 
     pub fn set_apu_channel_mutes(&mut self, mutes: [bool; PSG_CHANNEL_COUNT]) {

@@ -27,9 +27,8 @@ fn system_specs_map_to_libretro_core_state() {
                 continue;
             }
 
-            let rom = rom_for_system(spec.system);
             let path = format!("matrix.{extension}");
-            let state = CoreState::from_rom(&rom, &path).unwrap_or_else(|err| {
+            let state = load_matrix_state(spec.system, &path, extension).unwrap_or_else(|err| {
                 panic!(
                     "libretro core should initialize {} ROM {path}: {err}",
                     spec.code
@@ -39,13 +38,18 @@ fn system_specs_map_to_libretro_core_state() {
             assert_eq!(active_core_family(&state), spec.core_family);
             assert_eq!(
                 state.video_geometry().base_width,
-                expected_dimensions(spec.system).0
+                expected_dimensions(spec.system, extension).0
             );
             assert_eq!(
                 state.video_geometry().base_height,
-                expected_dimensions(spec.system).1
+                expected_dimensions(spec.system, extension).1
             );
-            assert_eq!(state.system_label(), expected_system_label(spec.system));
+            let expected_label = if *extension == "32x" {
+                "Sega 32X"
+            } else {
+                expected_system_label(spec.system)
+            };
+            assert_eq!(state.system_label(), expected_label);
             assert_eq!(
                 state.system_ram_size(),
                 expected_system_ram_size(spec.system),
@@ -67,14 +71,13 @@ fn video_geometry_matches_registered_system_matrix() {
                 continue;
             }
 
-            let rom = rom_for_system(spec.system);
-            let state = CoreState::from_rom(&rom, &format!("geometry.{extension}"))
+            let state = load_matrix_state(spec.system, &format!("geometry.{extension}"), extension)
                 .unwrap_or_else(|err| panic!("{} geometry fixture failed: {err}", spec.code));
             let geometry = state.video_geometry();
 
             assert_eq!(
                 (geometry.base_width, geometry.base_height),
-                expected_dimensions(spec.system),
+                expected_dimensions(spec.system, extension),
                 "unexpected base geometry for {}",
                 spec.code
             );
@@ -105,8 +108,22 @@ fn video_geometry_matches_registered_system_matrix() {
     }
 }
 
-fn expected_dimensions(system: System) -> (u32, u32) {
-    if system == System::Md {
+fn load_matrix_state(system: System, path: &str, extension: &str) -> anyhow::Result<CoreState> {
+    let mut rom = rom_for_system(system);
+    if extension == "32x" {
+        rom[0x100..0x110].copy_from_slice(b"SEGA 32X        ");
+        let [vector, master, slave] = zeff_firmware::X32_FIRMWARE_SIZES.map(|size| vec![0; size]);
+        crate::core::md::set_test_x32_firmware(zeff_md_core::x32::Firmware::new(
+            vector, master, slave,
+        )?);
+    }
+    CoreState::from_rom(&rom, path)
+}
+
+fn expected_dimensions(system: System, extension: &str) -> (u32, u32) {
+    if extension == "32x" {
+        (320, 224)
+    } else if system == System::Md {
         (256, 224)
     } else {
         system.spec().screen_size

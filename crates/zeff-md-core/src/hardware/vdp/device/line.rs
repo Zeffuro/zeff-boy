@@ -61,6 +61,27 @@ impl Vdp {
         region: Region,
         horizontal: Option<[u16; 2]>,
     ) -> Result<VdpScanline, VdpLineError> {
+        self.prepare_raster_outputs(row, region, horizontal, None)
+    }
+
+    pub(crate) fn prepare_composite_line(
+        &self,
+        row: u16,
+        region: Region,
+        horizontal: Option<[u16; 2]>,
+    ) -> Result<(VdpScanline, [bool; H40_SCREEN_WIDTH]), VdpLineError> {
+        let mut opacity = [false; H40_SCREEN_WIDTH];
+        let line = self.prepare_raster_outputs(row, region, horizontal, Some(&mut opacity))?;
+        Ok((line, opacity))
+    }
+
+    fn prepare_raster_outputs(
+        &self,
+        row: u16,
+        region: Region,
+        horizontal: Option<[u16; 2]>,
+        opacity: Option<&mut [bool; H40_SCREEN_WIDTH]>,
+    ) -> Result<VdpScanline, VdpLineError> {
         self.require_legacy()?;
         if self.state.interrupts.staged_blank() {
             self.state
@@ -76,7 +97,7 @@ impl Vdp {
         if mode & VRAM_128K_ENABLE != 0 {
             return Err(VdpRenderError::UnsupportedRenderMode(mode).into());
         }
-        compose_raster_line(&self.state, &self.memory, row, region, horizontal)
+        compose_raster_line(&self.state, &self.memory, row, region, horizontal, opacity)
     }
 
     pub(crate) fn advance_with_line_from(
@@ -261,6 +282,7 @@ fn compose_raster_line(
     row: u16,
     region: Region,
     horizontal: Option<[u16; 2]>,
+    mut opacity: Option<&mut [bool; H40_SCREEN_WIDTH]>,
 ) -> Result<VdpScanline, VdpLineError> {
     if usize::from(row) >= state.display_height(region) {
         return Err(VdpRenderError::CoordinateOutOfBounds { x: 0, y: row }.into());
@@ -272,6 +294,9 @@ fn compose_raster_line(
         colors: [0; H40_SCREEN_WIDTH],
         width: mode.width(),
     };
+    if let Some(mask) = opacity.as_deref_mut() {
+        mask.fill(false);
+    }
     let enabled = state.registers.registers()[usize::from(MODE_REGISTER)]
         .ok_or(VdpRenderError::UnknownRegister(MODE_REGISTER))?
         & DISPLAY_ENABLE
@@ -300,13 +325,26 @@ fn compose_raster_line(
         field.active_odd,
     );
     let sprites = raster_sprites(state, memory, geometry, mode)?;
-    memory.render_raster_with_horizontal(
-        &state.registers,
-        &sprites,
-        &mut line.colors[..line.width],
-        geometry,
-        horizontal,
-    )?;
+    if let Some(mask) = opacity {
+        memory.render_raster_with_opacity(
+            &state.registers,
+            &sprites,
+            (
+                &mut line.colors[..line.width],
+                Some(&mut mask[..line.width]),
+            ),
+            geometry,
+            horizontal,
+        )?;
+    } else {
+        memory.render_raster_with_horizontal(
+            &state.registers,
+            &sprites,
+            &mut line.colors[..line.width],
+            geometry,
+            horizontal,
+        )?;
+    }
     Ok(line)
 }
 

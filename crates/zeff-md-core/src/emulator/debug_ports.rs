@@ -160,6 +160,11 @@ impl Emulator {
     }
 
     fn check_debug_ports(&self) -> Result<(), DebugPortError> {
+        if self.bus.x32.is_some() {
+            return Err(DebugPortError::Rejected(
+                "timed ports require base Mega Drive",
+            ));
+        }
         if self.bus.audio.batch_active() {
             return Err(DebugPortError::Rejected("audio batch is active"));
         }
@@ -175,6 +180,8 @@ impl Emulator {
                 index: 0,
                 fault: fault.into(),
             })?;
+        self.preflight_post_instruction_clock()
+            .map_err(|fault| DebugPortError::Execution { index: 0, fault })?;
         if let Some(fault) = self.input_fault() {
             return Err(DebugPortError::Execution {
                 index: 0,

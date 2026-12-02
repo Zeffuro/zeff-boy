@@ -7,13 +7,15 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
         start: CpuClocks,
         convert: impl FnOnce(BusError) -> E,
     ) -> CycleResult<InstructionInput, E> {
-        if let Err(error) = self
-            .bus
-            .preflight_svp(access, Direction::Read)
-            .and_then(|()| self.bus.preflight_bounded_odd(access, Direction::Read))
-            .and_then(|()| self.bus.preflight_bounded_switched(access, None))
-            .and_then(|()| self.bus.preflight_save_latch(access, Direction::Read))
-            .and_then(|()| self.bus.preflight_download(access, Direction::Read))
+        let open_rom = self.bus.read_x32_open_rom(access).is_some();
+        let x32 = if open_rom {
+            Ok(())
+        } else {
+            self.bus.preflight_x32(access, None)
+        };
+        if let Err(error) = x32
+            .and_then(|()| self.preflight_x32_palette(access, None))
+            .and_then(|()| self.bus.preflight_cartridge_read(access))
         {
             return CycleResult {
                 result: Err(convert(error)),
@@ -65,11 +67,13 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
         let mut transfer = self.transfer_observed(
             access,
             start,
-            self.bus.closed_sound_read(access)
-                || Bus::reset_observation(access)
-                || Bus::request_observation(access)
-                || Bus::unused_input_observation(access)
-                || self.bus.unused_cartridge_observation(access),
+            open_rom
+                || (access.kind == AccessKind::Data
+                    && (self.bus.closed_sound_read(access)
+                        || Bus::reset_observation(access)
+                        || Bus::request_observation(access)
+                        || Bus::unused_input_observation(access)
+                        || self.bus.unused_cartridge_observation(access))),
             VdpTransferRequest::Read,
             &mut ports,
         );

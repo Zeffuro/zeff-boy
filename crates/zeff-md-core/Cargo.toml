@@ -27,6 +27,7 @@ sha2 = "0.11.0"
 zeff-emu-common = { path = "../zeff-emu-common" }
 zeff-m68k = { path = "../zeff-m68k" }
 zeff-z80 = { path = "../zeff-z80" }
+zeff-sh2 = { path = "../zeff-sh2" }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "=0.3.76"

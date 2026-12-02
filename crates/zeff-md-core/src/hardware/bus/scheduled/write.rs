@@ -21,7 +21,10 @@ impl<C: SoundCapture> ScheduledBus<'_, C> {
     ) -> CycleResult<(), E> {
         if let Err(error) = self
             .bus
-            .preflight_svp_write(access, value)
+            .preflight_x32(access, Some(value))
+            .and_then(|()| self.preflight_x32_palette(access, Some(value)))
+            .and_then(|()| self.bus.preflight_x32_serial_cycle(access))
+            .and_then(|()| self.bus.preflight_svp_write(access, value))
             .and_then(|()| self.bus.preflight_bounded_odd(access, Direction::Write))
             .and_then(|()| self.bus.preflight_bounded_switched(access, Some(value)))
             .and_then(|()| self.bus.preflight_save_latch(access, Direction::Write))

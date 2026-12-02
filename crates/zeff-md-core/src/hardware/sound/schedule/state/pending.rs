@@ -78,6 +78,8 @@ impl PendingSound {
             sf001_writes,
             sf002_writes,
             observed_bank_access,
+            mapped_rom: None,
+            mapped_write: None,
             cpu,
             state,
             memory,
@@ -123,7 +125,7 @@ impl PendingSound {
             self.bank_access.is_none() || self.any_bank_access,
             "invalid sound bank access summary"
         );
-        if let Some(replay) = self.replay {
+        if let Some(replay) = self.mapped_replay() {
             ensure!(
                 replay.bank < 1 << (SOUND_BANK_INPUT_SHIFT + 1),
                 "invalid replay sound bank"

@@ -276,6 +276,12 @@ impl VdpInterrupts {
                     current: self.now,
                     requested: at,
                 })?;
+        if remaining < period
+            && self.now == self.timing.field.updated_at
+            && self.now >= self.timing.field.start
+        {
+            return Ok(None);
+        }
         let cycles = remaining / period;
         let position = self
             .field_position(region, registers)

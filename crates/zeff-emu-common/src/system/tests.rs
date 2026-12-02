@@ -171,7 +171,7 @@ fn coleco_uses_the_ntsc_z80_cycle_derived_nominal_frame_duration() {
 
 #[test]
 fn mega_drive_registry_keeps_binary_media_ambiguous() {
-    for extension in ["md", "GEN"] {
+    for extension in ["md", "GEN", "32X"] {
         assert_eq!(System::from_extension(extension), Some(System::Md));
     }
     assert_eq!(System::from_extension("bin"), None);
@@ -199,6 +199,7 @@ fn binary_console_header_probe_is_bounded_and_preserves_other_systems() {
         b"SEGA MEGA DRIVE ",
         b"SEGA GENESIS    ",
         b"SEGA            ",
+        b"SEGA 32X        ",
     ] {
         bytes[0x100..MEDIA_PROBE_LEN].copy_from_slice(console);
         assert_eq!(
@@ -214,11 +215,7 @@ fn binary_console_header_probe_is_bounded_and_preserves_other_systems() {
             None
         );
     }
-    for console in [
-        b"SEGA 32X        ",
-        b"SEGA CD         ",
-        b"UNRELATED       ",
-    ] {
+    for console in [b"SEGA CD         ", b"UNRELATED       "] {
         bytes[0x100..MEDIA_PROBE_LEN].copy_from_slice(console);
         assert_eq!(System::from_media(Path::new("track.bin"), &bytes), None);
     }

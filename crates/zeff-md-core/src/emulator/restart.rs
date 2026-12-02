@@ -27,6 +27,7 @@ impl Emulator {
             || self.bus.cartridge.realtec.is_some()
             || self.bus.cartridge.download.is_some()
             || self.bus.cartridge.svp.is_some()
+            || self.bus.x32.is_some()
         {
             return Err(TimingFault::ResetOutputUnsupported);
         }
@@ -105,6 +106,12 @@ impl Emulator {
                 self.bus.cartridge.download.clone(),
             )
         });
+        let x32_checkpoint = self
+            .bus
+            .x32
+            .as_ref()
+            .filter(|model| model.active_video_clock().is_some() || model.has_mapped_sound_rom())
+            .cloned();
         let svp_checkpoint = self
             .bus
             .cartridge
@@ -134,6 +141,9 @@ impl Emulator {
             cpu.prime(&mut self.bus)
         };
         if let Err(fault) = result {
+            if let Some(model) = x32_checkpoint {
+                self.bus.x32 = Some(model);
+            }
             let (now, clock, clock_fault, prefetch, rmw, vdp, video, audio) = clocks;
             if let Some(model) = svp_checkpoint {
                 self.bus.cartridge.svp = Some(model);

@@ -125,6 +125,7 @@ pub(crate) struct CandidateBus<'a> {
     pub memory: &'a mut SoundMemory,
     pub fault: Cell<Option<SoundFault>>,
     pub cartridge: &'a Cartridge,
+    x32_map: Option<crate::x32::SoundRomMap>,
     pub writes: WorkWrites,
     pub register_writes: RegisterWrites,
     pub sf001_writes: Sf001Writes,
@@ -227,6 +228,7 @@ impl<'a> CandidateBus<'a> {
             svp_reads: std::cell::RefCell::new(svp_reads::RomReads::default()),
             historical_rom: None,
             historical_cursor: Cell::new(0),
+            x32_map: None,
             #[cfg(feature = "first-failure-diagnostic")]
             diagnostic_access: Cell::new(None),
         }

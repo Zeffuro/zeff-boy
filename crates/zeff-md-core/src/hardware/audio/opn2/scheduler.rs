@@ -128,15 +128,14 @@ impl Opn2 {
             self.scheduler.accumulator[channel] = 0;
             self.scheduler.carriers[channel] = 0;
         }
-        if valid || !dac::carrier(physical, algorithm) {
-            self.scheduler.carriers[channel] |= 1 << physical;
+        if dac::carrier(physical, algorithm) {
+            self.scheduler.accumulator[channel] =
+                dac::add_carrier(self.scheduler.accumulator[channel], raw);
+            if !valid {
+                return;
+            }
         }
-        self.scheduler.accumulator[channel] = dac::carrier_sum(
-            self.scheduler.accumulator[channel],
-            raw,
-            physical,
-            algorithm,
-        );
+        self.scheduler.carriers[channel] |= 1 << physical;
     }
 
     pub(super) fn slot(&self, slot: usize) -> &operator::Operator {
@@ -156,7 +155,7 @@ impl Opn2 {
             .frequencies((channel == 2 && self.mode & 0xc0 != 0).then_some(self.special))[logical]
     }
 
-    pub(super) fn clock_slot(&mut self) {
+    pub(super) fn clock_slot(&mut self) -> bool {
         let cycle = self.scheduler.step as usize % SLOTS;
         let channel = cycle % CHANNELS;
         let group = cycle / CHANNELS;
@@ -173,7 +172,7 @@ impl Opn2 {
                     command.mask & (1 << logical) != 0;
             }
         }
-        self.publish_slot(cycle);
+        let changed = self.publish_slot(cycle);
         let consumed = (group + constants::OPERATORS - 1) % constants::OPERATORS;
         self.accumulate_operator(channel, consumed);
         let prepared = (group + 1) % constants::OPERATORS;
@@ -243,6 +242,7 @@ impl Opn2 {
         if cycle == SLOTS - 1 {
             self.envelope_clock.clock();
         }
+        changed
     }
 }
 

@@ -55,6 +55,7 @@ impl Default for LocalEpoch {
 }
 
 impl LocalEpoch {
+    #[inline(never)]
     fn build<C: SoundCapture>(
         &mut self,
         cpu: &Cpu,
@@ -154,6 +155,8 @@ impl Record {
             any_bank_access: false,
             start: self.start,
             replay: None,
+            mapped_rom: None,
+            mapped_write: None,
             trace_origin: None,
             svp_history: None,
             #[cfg(feature = "sound-shadow-observer")]

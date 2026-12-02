@@ -152,6 +152,7 @@ impl ClockedBus for Bus {
             || self.cartridge.extended_ssf.is_some()
             || self.cartridge.realtec.is_some()
             || self.cartridge.svp.is_some()
+            || self.x32.is_some()
         {
             return Ok(BusResponse::Unsupported);
         }

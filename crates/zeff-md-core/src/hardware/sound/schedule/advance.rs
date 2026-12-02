@@ -8,15 +8,28 @@ impl SoundSchedule {
         memory: &mut SoundMemory,
         cartridge: &mut Cartridge,
         ram: &mut [u8],
-        interval: (SoundInterval<'_>, &mut C),
+        interval: (
+            SoundInterval<'_>,
+            Option<SoundRomMap>,
+            Option<&mut crate::x32::InstructionModel>,
+            &mut C,
+        ),
     ) -> bool {
-        let (interval, capture) = interval;
+        let (interval, mut x32_map, mut owner, capture) = interval;
         let SoundInterval {
             ticks,
             occupied,
             audio,
             sound_irq,
         } = interval;
+        if self.x32_mapped_rom && !self.x32_local_only
+            || self.x32_mapped_rom != x32_map.is_some()
+            || x32_map.is_some_and(|map| map.validate(cartridge).is_err())
+        {
+            self.fault = Some(SoundFault::ExpansionUnavailable);
+            audio.request_advance_to(ticks.end);
+            return false;
+        }
         let mut local = !occupied.iter().any(|slot| slot.requester == Requester::VDP);
         if audio.trace.is_enabled() || occupied.iter().any(|slot| slot.requester == Requester::VDP)
         {
@@ -71,6 +84,7 @@ impl SoundSchedule {
                     PreparationPolicy {
                         irq_asserted: irq,
                         legacy_relative: None,
+                        x32_map,
                     },
                 ) {
                     Ok(attempt) => capture.prepared(attempt),
@@ -89,6 +103,14 @@ impl SoundSchedule {
                             cartridge,
                         ));
                 }
+            }
+            if self.x32_local_only
+                && let Err(fault) = self.guard_x32_pending(cartridge)
+            {
+                self.pending = None;
+                capture.discard_pending();
+                self.fault = Some(fault);
+                break;
             }
             if let Err(fault) = self.reserve_pending(occupied, capture) {
                 self.pending = None;
@@ -111,7 +133,15 @@ impl SoundSchedule {
                 audio.flush_pending();
             }
             if let Err(fault) =
-                completed.refresh_reads_captured(cpu, memory, cartridge, audio, capture)
+                completed.refresh_captured(cpu, memory, cartridge, (audio, x32_map), capture)
+            {
+                self.pending = None;
+                capture.discard_pending();
+                self.fault = Some(fault);
+                break;
+            }
+            if self.x32_local_only
+                && let Err(fault) = completed.guard_x32_policy(cartridge, self.x32_mapped_rom)
             {
                 self.pending = None;
                 capture.discard_pending();
@@ -131,7 +161,19 @@ impl SoundSchedule {
                 });
                 break;
             }
+            if let Err(fault) =
+                completed.publish_mapped_write(owner.as_deref_mut(), cartridge, &mut x32_map)
+            {
+                self.pending = None;
+                capture.discard_pending();
+                self.fault = Some(fault);
+                break;
+            }
             self.state = completed.state;
+            if completed.mapped_rom.is_some() {
+                completed.replay = None;
+                completed.mapped_write = None;
+            }
             completed.publish(cpu, memory, ram, audio, cartridge);
             capture.publish(cpu);
             self.pending = None;

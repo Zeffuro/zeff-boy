@@ -94,6 +94,7 @@ impl Emulator {
         self.write_download_state(&mut writer)?;
         self.write_tmss_state(&mut writer)?;
         self.write_svp_state(&mut writer)?;
+        self.write_x32_state(&mut writer)?;
         let bytes = writer.into_bytes();
         ensure!(
             bytes.len() <= MAX_STATE_BYTES,
@@ -247,6 +248,8 @@ impl Emulator {
         candidate.read_download_state(&mut reader)?;
         candidate.read_tmss_state(&mut reader)?;
         candidate.read_svp_state(&mut reader)?;
+        candidate.read_x32_state(&mut reader)?;
+        candidate.restart_pwm_output();
         ensure!(reader.is_exhausted(), "trailing MD save-state data");
         candidate.validate_state()?;
         candidate.reset_call_stack();
@@ -259,6 +262,7 @@ impl Emulator {
 
     fn validate_state(&self) -> Result<()> {
         self.validate_svp_state()?;
+        self.validate_x32_state()?;
         if let Some(tmss) = &self.bus.tmss {
             ensure!(self.bus.owned.is_none(), "TMSS requires Standard timing");
             ensure!(

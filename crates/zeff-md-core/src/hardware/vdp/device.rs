@@ -290,6 +290,28 @@ impl State {
             )
             .into());
         }
+        if self.interrupts.has_port_history()
+            && self
+                .interrupts
+                .advance_passive_interval(at, region, &mut self.registers)
+        {
+            self.status_known &= self.registers.registers()[usize::from(MODE_REGISTER)]
+                .is_some_and(|mode| mode & DISPLAY_ENABLE == 0);
+            if !self.registers.registers()[usize::from(HINT_ENABLE_REGISTER)]
+                .is_some_and(|value| value & HV_COUNTER_LATCH_MASK != 0)
+            {
+                self.hv_latch = None;
+            }
+            return Ok(());
+        }
+        self.advance_to_walker(at, region)
+    }
+
+    fn advance_to_walker(
+        &mut self,
+        at: MasterTicks,
+        region: Region,
+    ) -> Result<(), VdpScheduleError> {
         let mut interrupts = self.interrupts;
         let mut registers = self.registers;
         let mut memory_mode_known = self.memory_mode_known;
@@ -314,19 +336,13 @@ impl State {
                             && p.captured.is_none()
                     })
                 });
-                let event = if position.is_some() {
-                    let result = interrupts.advance_pair_with_position(
-                        horizon,
-                        region,
-                        &mut registers,
-                        false,
-                        &mut position,
-                    );
-                    position = None;
-                    result?
-                } else {
-                    interrupts.advance_pair(horizon, region, &mut registers, false)?
-                };
+                let event = interrupts.advance_pair_on_scratch(
+                    horizon,
+                    region,
+                    &mut registers,
+                    &mut position,
+                )?;
+                position = None;
                 if uncaptured
                     && let Some(mut blank) = interrupts.blank_history()
                     && blank.vertical.is_some()

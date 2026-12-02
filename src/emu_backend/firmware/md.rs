@@ -1,5 +1,68 @@
 use super::{ResolvedFirmwareBytes, resolve_from_inventory};
 
+pub(crate) fn resolve_x32_with_manifests(
+    inventory: Option<&zeff_firmware::FirmwareInventory>,
+    firmware_roots: &[std::path::PathBuf],
+) -> anyhow::Result<[ResolvedFirmwareBytes; 3]> {
+    let plan = zeff_firmware::firmware_plan_for_32x();
+    let resolve_role = |role: usize| {
+        let id = zeff_firmware::X32_FIRMWARE_IDS[role];
+        let name = zeff_firmware::X32_FIRMWARE_FILENAMES[role];
+        if let Some(resolved) = resolve_from_inventory(id, &plan, inventory) {
+            return Ok(resolved);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(resolved) = resolve_x32_in_roots(role, &plan, firmware_roots)? {
+            return Ok(resolved);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = firmware_roots;
+        anyhow::bail!(
+            "Sega 32X requires recognized {name} firmware ({id}). Import it in Settings > Firmware or set the Firmware directory."
+        )
+    };
+    Ok([resolve_role(0)?, resolve_role(1)?, resolve_role(2)?])
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_x32_in_roots(
+    role: usize,
+    plan: &[zeff_firmware::FirmwareRequest],
+    roots: &[std::path::PathBuf],
+) -> anyhow::Result<Option<ResolvedFirmwareBytes>> {
+    use anyhow::Context as _;
+    use std::io::Read as _;
+
+    let id = zeff_firmware::X32_FIRMWARE_IDS[role];
+    let name = zeff_firmware::X32_FIRMWARE_FILENAMES[role];
+    let size = zeff_firmware::X32_FIRMWARE_SIZES[role];
+    let mut inventory = zeff_firmware::FirmwareInventory::new();
+    for root in roots {
+        let path = root.join(name);
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).with_context(|| format!("Open '{}'", path.display())),
+        };
+        let mut bytes = Vec::new();
+        file.take(size as u64 + 1)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("Read '{}'", path.display()))?;
+        if bytes.len() != size {
+            continue;
+        }
+        inventory.add(zeff_firmware::FirmwareInventoryEntry::from_bytes(
+            bytes,
+            Some(name.to_owned()),
+            zeff_firmware::catalog_specs(),
+        ));
+        if let Some(resolved) = resolve_from_inventory(id, plan, Some(&inventory)) {
+            return Ok(Some(resolved));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn resolve_md_tmss_with_manifest(
     inventory: Option<&zeff_firmware::FirmwareInventory>,
     firmware_roots: &[std::path::PathBuf],

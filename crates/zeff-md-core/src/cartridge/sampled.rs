@@ -40,7 +40,52 @@ impl Cartridge {
             .map(|value| SampledByte::storage(value, offset))
     }
 
+    pub(crate) fn direct_rom_pair(&self, address: u32) -> Option<[SampledByte; 2]> {
+        if self.svp.is_some()
+            || self.download.is_some()
+            || self.save.is_some()
+            || self.save_latch.is_some()
+            || self.parallel_adapter.is_some()
+            || self.registers.is_some()
+            || self.protection.is_some()
+            || self.realtec.is_some()
+            || self.extended_ssf.is_some()
+            || self.sf004.is_some()
+            || self.sf002.is_some()
+            || self.ssf2.is_some()
+            || self.sf001.is_some()
+        {
+            return None;
+        }
+
+        // The full-size lock-on preserves source offsets outside the inserted save.
+        if address >= 0x1fffff
+            && (self
+                .lock_on
+                .is_some_and(|mapping| mapping != super::registers::LockOn::TwoMiB)
+                || self.lock_on_save.as_ref().is_some_and(|save| {
+                    save.enabled && (save.contains(address) || save.contains(address + 1))
+                }))
+        {
+            return None;
+        }
+
+        let offset = address as usize;
+        let [mut high, mut low] = *self.bytes.get(offset..)?.first_chunk::<2>()?;
+        if !self.rom_overlay.is_empty() {
+            high = self.rom_overlay.read(offset, high);
+            low = self.rom_overlay.read(offset + 1, low);
+        }
+        Some([
+            SampledByte::storage(high, offset),
+            SampledByte::storage(low, offset + 1),
+        ])
+    }
+
     pub(crate) fn read_sampled(&self, address: u32) -> Option<SampledByte> {
+        if self.x32_save_guarded(address) {
+            return None;
+        }
         if let Some(svp) = &self.svp {
             return match address {
                 0..=0x1fffff => self.source_sample(address as usize),

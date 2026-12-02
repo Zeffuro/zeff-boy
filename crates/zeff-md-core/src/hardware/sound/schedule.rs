@@ -3,8 +3,19 @@ use super::*;
 use crate::constants::SOUND_CPU_DIVISOR;
 use crate::hardware::bus::ownership::{Requester, Reservation};
 use crate::hardware::vdp::SoundInterrupt;
+use crate::x32::SoundRomMap;
 use zeff_z80::{BusState, Cpu, FetchedInstruction, PrefixState};
 mod advance;
+mod mapped;
+mod mapped_write;
+use mapped_write::WriteReplay;
+mod mapped_state;
+#[cfg(test)]
+mod mapped_tests;
+mod prepare;
+mod replay;
+#[cfg(test)]
+pub(crate) use mapped_tests::contract as mapped_contract;
 #[cfg(test)]
 mod banked_reads;
 #[cfg(test)]
@@ -19,10 +30,8 @@ mod mixed_reservation_tests;
 mod observer_traits;
 #[cfg(test)]
 mod or_bank_tests;
-mod prepare;
 #[cfg(test)]
 mod register_tests;
-mod replay;
 mod rmw;
 #[cfg(test)]
 mod sf001_fetch_tests;
@@ -37,6 +46,9 @@ mod split_serial_reads;
 #[cfg(test)]
 mod ssf2_tests;
 mod state;
+pub(crate) mod x32;
+#[cfg(test)]
+pub(crate) use x32::x32_contract;
 mod svp;
 mod svp_history;
 
@@ -64,6 +76,8 @@ pub(crate) struct PendingSound {
     pub any_bank_access: bool,
     pub start: u64,
     replay: Option<ReadReplay>,
+    mapped_rom: Option<SoundRomMap>,
+    mapped_write: Option<WriteReplay>,
     pub trace_origin: Option<zeff_emu_common::audio_trace::MdTraceOrigin>,
     #[cfg(feature = "sound-shadow-observer")]
     observer: observer::Token,
@@ -96,6 +110,7 @@ pub(crate) enum RelativeReplay {
 pub(crate) struct PreparationPolicy {
     pub(crate) irq_asserted: bool,
     pub(crate) legacy_relative: Option<RelativeReplay>,
+    pub(crate) x32_map: Option<SoundRomMap>,
 }
 
 impl PendingSound {
@@ -196,7 +211,7 @@ impl PendingSound {
         cartridge: &mut Cartridge,
     ) {
         assert!(
-            self.replay.is_none(),
+            self.replay.is_none() && self.mapped_write.is_none(),
             "timed reads refreshed before publication"
         );
         audio.request_advance_to(self.deadline);
@@ -232,6 +247,8 @@ impl PendingSound {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct SoundSchedule {
+    pub(crate) x32_local_only: bool,
+    pub(crate) x32_mapped_rom: bool,
     pub pending: Option<PendingSound>,
     pub(crate) rmw_checkpoint: Option<Box<PendingSound>>,
     pub fault: Option<SoundFault>,
@@ -260,13 +277,17 @@ impl<'a> SoundInterval<'a> {
 impl SoundSchedule {
     pub(crate) fn rollback_boundary_ready(&self) -> bool {
         let Self {
+            x32_local_only,
+            x32_mapped_rom,
             pending,
             rmw_checkpoint,
             fault,
             state: _,
             epoch,
         } = self;
-        rmw_checkpoint.is_none()
+        !x32_local_only
+            && !x32_mapped_rom
+            && rmw_checkpoint.is_none()
             && fault.is_none()
             && epoch.is_none()
             && pending.as_ref().is_none_or(|pending| {
@@ -288,12 +309,24 @@ impl SoundSchedule {
                     any_bank_access: _,
                     start: _,
                     replay: _,
+                    mapped_rom,
+                    mapped_write,
                     trace_origin,
                     #[cfg(feature = "sound-shadow-observer")]
                         observer: _,
                 } = pending;
-                trace_origin.is_none() && svp_history.is_none()
+                mapped_rom.is_none()
+                    && mapped_write.is_none()
+                    && trace_origin.is_none()
+                    && svp_history.is_none()
             })
+    }
+
+    pub(crate) fn blocked_boundary(&self, memory: &SoundMemory) -> bool {
+        (memory.reset_asserted || memory.requested)
+            && self.pending.is_none()
+            && self.fault.is_none()
+            && self.epoch_deadline().is_none()
     }
 
     pub(crate) fn local_pending_after(&self, end: u64) -> bool {
@@ -330,12 +363,46 @@ impl SoundSchedule {
         ram: &mut [u8],
         interval: SoundInterval<'_>,
     ) -> bool {
+        self.advance_observed_mapped(cpu, memory, cartridge, ram, (interval, None))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_mapped(
+        &mut self,
+        cpu: &mut Cpu,
+        memory: &mut SoundMemory,
+        cartridge: &mut Cartridge,
+        ram: &mut [u8],
+        interval: (SoundInterval<'_>, Option<SoundRomMap>),
+    ) {
+        let (interval, map) = interval;
+        if map.is_none() {
+            self.advance(cpu, memory, cartridge, ram, interval);
+        } else {
+            self.advance_observed_mapped(cpu, memory, cartridge, ram, (interval, map));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_observed_mapped(
+        &mut self,
+        cpu: &mut Cpu,
+        memory: &mut SoundMemory,
+        cartridge: &mut Cartridge,
+        ram: &mut [u8],
+        interval: (SoundInterval<'_>, Option<SoundRomMap>),
+    ) -> bool {
         self.advance_owned(
             cpu,
             memory,
             cartridge,
             ram,
-            (interval, &mut crate::sound_trace::NoSoundCapture),
+            (
+                interval.0,
+                interval.1,
+                None,
+                &mut crate::sound_trace::NoSoundCapture,
+            ),
         )
     }
 

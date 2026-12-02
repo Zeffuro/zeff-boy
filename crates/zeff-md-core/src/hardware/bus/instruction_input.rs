@@ -55,11 +55,9 @@ impl Bus {
         start: CpuClocks,
     ) -> CycleResult<InstructionInput, BusError> {
         if let Err(error) = self
-            .preflight_svp(access, Direction::Read)
-            .and_then(|()| self.preflight_bounded_odd(access, Direction::Read))
-            .and_then(|()| self.preflight_bounded_switched(access, None))
-            .and_then(|()| self.preflight_save_latch(access, Direction::Read))
-            .and_then(|()| self.preflight_download(access, Direction::Read))
+            .preflight_x32(access, None)
+            .and_then(|()| self.preflight_x32_palette(access, None))
+            .and_then(|()| self.preflight_cartridge_read(access))
         {
             return CycleResult {
                 result: Err(error),
@@ -79,7 +77,7 @@ impl Bus {
             let input_begin = self.now.get();
             self.wait_external_dma(&mut waits)?;
             self.wait_svp_main(&mut waits)?;
-            ports = self.begin_vdp_transfer(access, VdpTransferRequest::Read)?;
+            self.begin_vdp_transfer(access, VdpTransferRequest::Read, &mut ports)?;
             self.advance_main(self.cpu_clock, TRANSFER_CLOCKS)?;
             while let Some(clocks) = self.vdp_read_wait(access)? {
                 let total = waits.checked_add(clocks).ok_or(BusError::ClockOverflow)?;

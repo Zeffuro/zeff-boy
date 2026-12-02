@@ -9,6 +9,7 @@ members = [
     "crates/zeff-nes-core",
     "crates/zeff-z80",
     "crates/zeff-m68k",
+    "crates/zeff-sh2",
     "crates/zeff-md-core",
     "crates/zeff-coleco-core",
     "crates/zeff-pce-core",

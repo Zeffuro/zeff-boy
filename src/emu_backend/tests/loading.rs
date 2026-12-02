@@ -154,7 +154,11 @@ fn system_specs_map_to_shared_backend_loader() {
             if *extension == "fds" {
                 continue;
             }
-            let rom = test_rom_for_system(spec.system);
+            let is_x32 = *extension == "32x";
+            let mut rom = test_rom_for_system(spec.system);
+            if is_x32 {
+                rom[0x3c0..0x3c4].copy_from_slice(b"MARS");
+            }
             let rom_name = format!("matrix.{extension}");
             let rom_path = PathBuf::from(&rom_name);
             let result = load_backend_from_rom_source(
@@ -166,6 +170,7 @@ fn system_specs_map_to_shared_backend_loader() {
                     sample_rate: Some(44_100),
                     coleco_bios_override: (spec.system == ActiveSystem::Coleco)
                         .then_some(&TEST_COLECO_BIOS),
+                    firmware_inventory: is_x32.then(x32_fixture_inventory),
                     ..BackendLoadConfig::default()
                 },
             );
@@ -193,11 +198,42 @@ fn system_specs_map_to_shared_backend_loader() {
                 let (width, height) = dimensions.unwrap();
                 assert!(width <= spec.screen_size.0 && height <= spec.screen_size.1);
                 assert_eq!(pixels.len(), (width * height * 4) as usize);
+                if is_x32 {
+                    assert_eq!((width, height), (320, 224));
+                    assert!(matches!(&loaded.backend, EmuBackend::Md(md)
+                        if md.core().synthetic_x32().is_some()
+                            && md.firmware_manifests().len() == 3));
+                }
             } else {
                 assert_eq!(loaded.backend.framebuffer().len(), spec.framebuffer_len());
             }
         }
     }
+}
+
+fn x32_fixture_inventory() -> std::sync::Arc<zeff_firmware::FirmwareInventory> {
+    use zeff_firmware::{
+        FirmwareInventory, FirmwareInventoryEntry, ValidationStatus, X32_FIRMWARE_FILENAMES,
+        X32_FIRMWARE_IDS, X32_FIRMWARE_SIZES, catalog_specs,
+    };
+
+    let catalog = catalog_specs();
+    let mut inventory = FirmwareInventory::new();
+    for (role, id) in X32_FIRMWARE_IDS.into_iter().enumerate() {
+        let variant = &catalog.iter().find(|spec| spec.id == id).unwrap().variants[0];
+        let mut entry = FirmwareInventoryEntry::from_bytes(
+            vec![0; X32_FIRMWARE_SIZES[role]],
+            Some(X32_FIRMWARE_FILENAMES[role].to_owned()),
+            catalog,
+        );
+        // The loader receives an inventory whose entries have already been validated.
+        entry.validation = ValidationStatus::KnownGood {
+            spec_id: id.to_owned(),
+            variant_id: variant.id.to_owned(),
+        };
+        inventory.add(entry);
+    }
+    std::sync::Arc::new(inventory)
 }
 
 #[test]

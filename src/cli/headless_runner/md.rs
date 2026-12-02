@@ -1,5 +1,5 @@
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use zeff_emu_common::time::{FrameLifecycle, MachineTiming};
@@ -14,11 +14,18 @@ pub(super) fn run_md_headless(
     source: &Path,
     path: &Path,
     bytes: Option<Vec<u8>>,
+    firmware_search_dirs: Vec<PathBuf>,
     opts: &HeadlessOptions,
 ) -> anyhow::Result<()> {
     validate_options(opts)?;
     if opts.replay_path.is_some() {
-        return super::replay::run_md_replay_headless(source, path, bytes, opts);
+        return super::replay::run_md_replay_headless(
+            source,
+            path,
+            bytes,
+            firmware_search_dirs,
+            opts,
+        );
     }
     super::audio_trace::validate_options(opts)?;
     super::audio_trace::validate_system("md", opts)?;
@@ -52,6 +59,7 @@ pub(super) fn run_md_headless(
         bytes,
         BackendLoadConfig {
             apply_mods: opts.apply_mods,
+            firmware_search_dirs,
             md_region: opts.md_region,
             md_timing: opts.md_timing.unwrap_or_default(),
             md_load_save_ram: capture.is_none() && !opts.no_sram,
@@ -304,6 +312,7 @@ mod tests {
             &path,
             &path,
             Some(bytes.clone()),
+            Vec::new(),
             &HeadlessOptions {
                 max_frames: 1,
                 no_apu: true,
@@ -358,6 +367,7 @@ mod tests {
                 path,
                 path,
                 Some(bytes.clone()),
+                Vec::new(),
                 &HeadlessOptions {
                     max_frames: 1,
                     no_apu: true,
@@ -394,6 +404,7 @@ mod tests {
             path,
             path,
             Some(bytes),
+            Vec::new(),
             &HeadlessOptions {
                 max_frames: 2,
                 no_sram: true,
@@ -467,6 +478,7 @@ mod tests {
             path,
             path,
             Some(bytes),
+            Vec::new(),
             &HeadlessOptions {
                 max_frames: 2,
                 no_apu: true,
@@ -501,6 +513,7 @@ mod tests {
             &path,
             &path,
             Some(bytes),
+            Vec::new(),
             &HeadlessOptions {
                 max_frames: 1,
                 no_apu: true,
@@ -560,7 +573,7 @@ mod tests {
             assert!(validate_options(&options).is_err());
             let missing = Path::new("missing.md");
             assert!(
-                !run_md_headless(missing, missing, None, &options)
+                !run_md_headless(missing, missing, None, Vec::new(), &options)
                     .unwrap_err()
                     .to_string()
                     .contains("os error")

@@ -253,10 +253,20 @@ impl MdBackend {
 
     fn record_execution_fault(&mut self, fault: MdExecutionError) {
         if let MdExecutionError::Core(fault) = fault {
-            self.suspended = true;
-            self.execution_faulted = true;
-            self.runtime_fault = Some(format!("Mega Drive machine fault: {fault:?}"));
+            self.suspend_on_fault(format!("Mega Drive machine fault: {fault:?}"));
         }
+    }
+
+    fn record_x32_video_fault(&mut self) {
+        if let Some(error) = self.core().x32_video_error() {
+            self.suspend_on_fault(format!("Sega 32X video fault: {error:?}"));
+        }
+    }
+
+    fn suspend_on_fault(&mut self, message: String) {
+        self.suspended = true;
+        self.execution_faulted = true;
+        self.runtime_fault = Some(message);
     }
 
     pub(crate) fn nominal_frame_duration_ns(&self) -> u64 {
@@ -427,7 +437,7 @@ impl EmulatorCore for MdBackend {
         true
     }
     fn supports_guest_calls(&self) -> bool {
-        true
+        self.core().synthetic_x32().is_none()
     }
     fn rom_path(&self) -> &Path {
         self.paths.rom_path()

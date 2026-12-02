@@ -195,25 +195,56 @@ impl State {
         memory: &super::super::VdpMemory,
         source: Option<VdpDmaSource<'_>>,
     ) -> Result<Prepared, VdpScheduleError> {
-        let prepared = self.prepare_chunk_to_from(at, region, acknowledge, memory, source)?;
-        if prepared.state.now() < at {
-            return Err(VdpScheduleError::Dma(super::super::VdpDmaError::BatchFull));
-        }
+        let mut prepared = Prepared::new(self);
+        prepared.advance_to_from(at, region, acknowledge, memory, source)?;
         Ok(prepared)
     }
+}
 
-    pub(super) fn prepare_chunk_to_from(
-        &self,
+impl Prepared {
+    pub(super) fn new(state: &State) -> Self {
+        Self {
+            state: state.clone(),
+            writes: [None; WRITE_BATCH_CAPACITY],
+            level: None,
+            dma_activity: false,
+        }
+    }
+
+    pub(super) fn advance_to_from(
+        &mut self,
         at: MasterTicks,
         region: Region,
         acknowledge: bool,
         memory: &super::super::VdpMemory,
         source: Option<VdpDmaSource<'_>>,
-    ) -> Result<Prepared, VdpScheduleError> {
-        let mut candidate = self.clone();
-        let mut writes = [None; WRITE_BATCH_CAPACITY];
+    ) -> Result<(), VdpScheduleError> {
+        self.advance_chunk_to_from(at, region, acknowledge, memory, source)?;
+        if self.state.now() < at {
+            return Err(VdpScheduleError::Dma(super::super::VdpDmaError::BatchFull));
+        }
+        Ok(())
+    }
+
+    // A failed advance may modify this scratch state. Only publish after success.
+    pub(super) fn advance_chunk_to_from(
+        &mut self,
+        at: MasterTicks,
+        region: Region,
+        acknowledge: bool,
+        memory: &super::super::VdpMemory,
+        source: Option<VdpDmaSource<'_>>,
+    ) -> Result<(), VdpScheduleError> {
+        let Self {
+            state: candidate,
+            writes,
+            level,
+            dma_activity,
+        } = self;
+        writes.fill(None);
+        *level = None;
+        *dma_activity = false;
         let mut count = 0;
-        let mut dma_activity = false;
         while (!candidate.fifo.is_empty()
             || candidate.read_phase.is_some()
             || candidate
@@ -286,12 +317,7 @@ impl State {
                     break;
                 }
                 if count == writes.len() {
-                    return Ok(Prepared {
-                        state: candidate,
-                        writes,
-                        level: None,
-                        dma_activity,
-                    });
+                    return Ok(());
                 }
                 candidate.advance_to(write.publish_at, region)?;
                 if !candidate.interrupts.is_machine_write_slot(
@@ -326,12 +352,7 @@ impl State {
                         )
                     ))
             {
-                return Ok(Prepared {
-                    state: candidate,
-                    writes,
-                    level: None,
-                    dma_activity,
-                });
+                return Ok(());
             }
             candidate.advance_to(slot, region)?;
             if consume == Some(slot) && !candidate.fifo.is_empty() {
@@ -396,14 +417,14 @@ impl State {
                         dma::Phase::Copy(None) | dma::Phase::Fill(_) | dma::Phase::FillUnknownCram
                     )
                 );
-                if let Some(write) = candidate.service_dma(memory, &writes)? {
+                if let Some(write) = candidate.service_dma(memory, writes)? {
                     writes[count] = Some(write);
                     count += 1;
                 }
-                dma_activity |= accepts_source;
+                *dma_activity |= accepts_source;
             } else if consume == Some(slot) {
                 candidate
-                    .service_read(memory, &writes)
+                    .service_read(memory, writes)
                     .map_err(VdpScheduleError::Read)?;
             }
             if candidate.dma == Some(dma::Phase::External)
@@ -414,20 +435,14 @@ impl State {
                         .is_external_slot(slot, region, &candidate.registers)?)
             {
                 candidate.fetch_external(source)?;
-                dma_activity = true;
+                *dma_activity = true;
             }
         }
-        let level = if acknowledge {
-            Some(candidate.acknowledge_to(at, region)?)
+        if acknowledge {
+            *level = Some(candidate.acknowledge_to(at, region)?);
         } else {
             candidate.advance_to(at, region)?;
-            None
-        };
-        Ok(Prepared {
-            state: candidate,
-            writes,
-            level,
-            dma_activity,
-        })
+        }
+        Ok(())
     }
 }

@@ -7,6 +7,8 @@ impl SoundSchedule {
         into: &mut MdRetainedAllocations<'a>,
     ) -> anyhow::Result<()> {
         let Self {
+            x32_local_only: _,
+            x32_mapped_rom: _,
             pending,
             rmw_checkpoint,
             fault: _,
@@ -45,6 +47,8 @@ impl PendingSound {
             any_bank_access: _,
             start: _,
             replay: _,
+            mapped_rom: _,
+            mapped_write: _,
             trace_origin: _,
             svp_history,
             #[cfg(feature = "sound-shadow-observer")]

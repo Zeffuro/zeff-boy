@@ -195,8 +195,36 @@ pub(crate) fn assert_digest_memo_sharing(bytes: &[u8]) {
     assert_eq!(source.rom_digest(), expected);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveProfile {
+    Md,
+    X32Parallel,
+    X32Serial,
+}
+
 impl Cartridge {
     pub fn new(bytes: Vec<u8>) -> Result<Self, LoadError> {
+        Self::new_with_save_profile(bytes, SaveProfile::Md)
+    }
+
+    pub(crate) fn new_x32_parallel(bytes: Vec<u8>) -> Result<Self, LoadError> {
+        Self::new_x32_save(bytes, SaveProfile::X32Parallel)
+    }
+
+    pub(crate) fn new_x32_serial(bytes: Vec<u8>) -> Result<Self, LoadError> {
+        Self::new_x32_save(bytes, SaveProfile::X32Serial)
+    }
+
+    fn new_x32_save(bytes: Vec<u8>, profile: SaveProfile) -> Result<Self, LoadError> {
+        let cartridge = Self::new_with_save_profile(bytes, profile)?;
+        let pc = cartridge.initial.pc & BUS_ADDRESS_MASK;
+        if (pc..=pc + 3).any(|address| cartridge.x32_save_guarded(address)) {
+            return Err(LoadError::ResetProgramCounter(cartridge.initial.pc));
+        }
+        Ok(cartridge)
+    }
+
+    fn new_with_save_profile(bytes: Vec<u8>, profile: SaveProfile) -> Result<Self, LoadError> {
         let ssf2 = ssf2::Ssf2::detect(&bytes).then(ssf2::Ssf2::new);
         let extended_ssf = extended_ssf::ExtendedSsf::detect(&bytes)
             .then(|| extended_ssf::ExtendedSsf::new(bytes.len()));
@@ -241,7 +269,11 @@ impl Cartridge {
         let linear_rom = linear_rom::LinearRomOnly::detect(&bytes);
         let parallel_adapter = parallel_adapter::ParallelAdapter::detect(&bytes)
             .map(parallel_adapter::ParallelAdapter::new);
-        let save = if linear_rom.is_some()
+        let save = if profile == SaveProfile::X32Parallel {
+            Some(SaveMemory::new_x32_parallel(&bytes)?)
+        } else if profile == SaveProfile::X32Serial {
+            Some(SaveMemory::new_x32_serial(&bytes)?)
+        } else if linear_rom.is_some()
             || sf004.is_some()
             || extended_ssf.is_some()
             || realtec.is_some()
@@ -345,6 +377,15 @@ impl Cartridge {
                 || lock_on.is_some()
                 || linear_rom.is_some()
                 || parallel_adapter.is_some())
+        {
+            return Err(LoadError::UnsupportedSaveHardware);
+        }
+        if profile != SaveProfile::Md
+            && (save_latch.is_some()
+                || download.is_some()
+                || unprotected_rom.is_some()
+                || registers.is_some()
+                || protection.is_some())
         {
             return Err(LoadError::UnsupportedSaveHardware);
         }
@@ -457,8 +498,15 @@ impl Cartridge {
             && self.save.as_ref().is_some_and(SaveMemory::partial_switched)
     }
 
+    fn x32_save_guarded(&self, address: u32) -> bool {
+        self.save
+            .as_ref()
+            .is_some_and(|save| save.x32_save_domain(address) == Some(true))
+    }
+
     pub fn mode_sensitive_read(&self, address: u32) -> bool {
-        self.svp.is_some() && (0x200000..=0x3fffff).contains(&address)
+        self.x32_save_guarded(address)
+            || self.svp.is_some() && (0x200000..=0x3fffff).contains(&address)
             || self.expansion_save_contains(address)
             || self.download.is_some() && download::memory(address)
             || self.save_latch.is_some() && save_latch::SaveLatch::save_address(address)
@@ -485,6 +533,9 @@ impl Cartridge {
     }
 
     pub fn rom_source_offset(&self, address: u32) -> Option<usize> {
+        if self.x32_save_guarded(address) {
+            return None;
+        }
         if self.svp.is_some() {
             return (address < 0x200000 && (address as usize) < self.bytes.len())
                 .then_some(address as usize);

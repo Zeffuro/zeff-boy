@@ -39,7 +39,10 @@ impl Bus {
         previous: &mut S,
     ) -> CycleResult<(), BusError> {
         if let Err(error) = self
-            .preflight_svp_write(access, value)
+            .preflight_x32(access, Some(value))
+            .and_then(|()| self.preflight_x32_palette(access, Some(value)))
+            .and_then(|()| self.preflight_x32_serial_cycle(access))
+            .and_then(|()| self.preflight_svp_write(access, value))
             .and_then(|()| self.preflight_bounded_odd(access, Direction::Write))
             .and_then(|()| self.preflight_bounded_switched(access, Some(value)))
             .and_then(|()| self.preflight_save_latch(access, Direction::Write))
@@ -70,7 +73,7 @@ impl Bus {
             self.wait_external_dma(&mut waits)?;
             self.wait_svp_main(&mut waits)?;
             let receipt = self.prepare_zero_fill_transfer(access)?;
-            ports = self.begin_vdp_transfer(access, VdpTransferRequest::Write(value))?;
+            self.begin_vdp_transfer(access, VdpTransferRequest::Write(value), &mut ports)?;
             self.advance_main(self.cpu_clock, TRANSFER_CLOCKS)?;
             self.prefetch = Prefetch::Empty;
             while let Some(clocks) = self.vdp_data_wait(access, receipt.as_ref())? {

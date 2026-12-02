@@ -37,6 +37,7 @@ pub enum MdAllocationKind {
     VdpEffects,
     FrameLayout,
     FrameAudio,
+    AudioPwmFilter,
     OwnerToken,
 }
 const KINDS: usize = MdAllocationKind::OwnerToken as usize + 1;
@@ -221,7 +222,9 @@ impl<'a> MdRetainedAllocations<'a> {
                 "MD payload accounting excludes instrumented builds"
             );
             ensure!(
-                core.bus.cartridge.rollback_plain_factory() && core.bus.tmss.is_none(),
+                core.bus.cartridge.rollback_plain_factory()
+                    && core.bus.tmss.is_none()
+                    && core.bus.x32.is_none(),
                 "MD payload accounting requires a plain factory cartridge"
             );
             if !self.layout(core, MdAllocationKind::CoreLayout)? {

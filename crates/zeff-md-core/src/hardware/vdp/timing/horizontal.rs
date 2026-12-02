@@ -4,6 +4,9 @@ use crate::hardware::vdp::mode::HorizontalMode;
 const H40_OFFSETS: [u16; H40_LINE_DOTS + 1] = h40_offsets();
 const H40_NONACTIVE_OFFSETS: [u16; H40_NONACTIVE_SLOT_COUNT] = h40_nonactive_offsets();
 const H40_ACTIVE_OFFSETS: [u16; H40_ACTIVE_WRITE_SLOTS.len()] = h40_active_offsets();
+static H40_NONACTIVE_DELAYS: [u16; H32_LINE_TICKS as usize] =
+    h40_slot_delays(&H40_NONACTIVE_OFFSETS);
+static H40_ACTIVE_DELAYS: [u16; H32_LINE_TICKS as usize] = h40_slot_delays(&H40_ACTIVE_OFFSETS);
 
 pub(super) const fn h40_counter(dot: usize) -> u16 {
     if dot < H40_COUNTER_LOW_COUNT as usize {
@@ -78,6 +81,24 @@ const fn h40_active_offsets() -> [u16; H40_ACTIVE_WRITE_SLOTS.len()] {
     slots
 }
 
+const fn h40_slot_delays(slots: &[u16]) -> [u16; H32_LINE_TICKS as usize] {
+    let mut delays = [0; H32_LINE_TICKS as usize];
+    let mut phase = H32_LINE_TICKS as u16;
+    let mut next = phase + slots[0];
+    let mut remaining = slots.len();
+    while phase > 0 {
+        phase -= 1;
+        // A slot at this phase is only the successor of earlier phases.
+        delays[phase as usize] = next - phase;
+        if remaining > 0 && slots[remaining - 1] == phase {
+            remaining -= 1;
+            next = phase;
+        }
+    }
+    assert!(remaining == 0);
+    delays
+}
+
 impl HorizontalMode {
     pub(super) fn scroll_fetch_phase(self) -> u64 {
         match self {
@@ -140,6 +161,16 @@ impl HorizontalMode {
         } else {
             &H40_NONACTIVE_OFFSETS
         }
+    }
+
+    #[inline]
+    pub(super) fn h40_next_slot_delay(phase: u64, active: bool) -> u64 {
+        let delays = if active {
+            &H40_ACTIVE_DELAYS
+        } else {
+            &H40_NONACTIVE_DELAYS
+        };
+        u64::from(delays[phase as usize])
     }
 }
 

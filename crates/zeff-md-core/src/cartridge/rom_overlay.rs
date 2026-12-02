@@ -50,6 +50,10 @@ impl Cartridge {
     pub(crate) fn supports_rom_overlay(&self) -> bool {
         self.rom_overlay_size_compatible()
             && self.svp_overlay_compatible()
+            && self
+                .save
+                .as_ref()
+                .is_none_or(super::SaveMemory::supports_rom_overlay)
             && self.special_save_overlay_compatible()
             && self.validate_save_latch().is_ok()
             && self.download_rom_overlay_compatible()

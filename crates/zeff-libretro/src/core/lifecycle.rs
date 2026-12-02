@@ -16,8 +16,10 @@ impl CoreState {
         let sample_rate = LIBRETRO_DEFAULT_OUTPUT_SAMPLE_RATE_HZ;
 
         let core = match ext.as_str() {
-            "md" | "gen" => ActiveCore::Md(Box::new(super::md::load(data, sample_rate)?)),
-            "smd" | "32x" => anyhow::bail!("Unsupported Mega Drive media format"),
+            "md" | "gen" | "32x" => {
+                ActiveCore::Md(Box::new(super::md::load(data, sample_rate, ext == "32x")?))
+            }
+            "smd" => anyhow::bail!("Unsupported Mega Drive media format"),
             "col" => anyhow::bail!("ColecoVision is not available in zeff-libretro"),
             "pce" => {
                 let host = zeff_pce_core::hardware::PceHuCardHost::new(data.to_vec(), sample_rate)?;
@@ -90,6 +92,9 @@ impl CoreState {
         if let ActiveCore::Md(emu) = &self.core {
             let mut candidate = emu.clone();
             zeff_emu_common::time::Reset::reset(candidate.as_mut());
+            if candidate.synthetic_x32().is_some() {
+                self.last_presented_video = None;
+            }
             self.core = ActiveCore::Md(candidate);
             self.md_runtime_fault = None;
             return Ok(());

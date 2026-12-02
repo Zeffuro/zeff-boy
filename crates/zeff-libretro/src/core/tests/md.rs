@@ -89,8 +89,9 @@ fn md_loads_only_supported_raw_formats_and_uses_header_region() {
         }
     }
     let extensions = crate::callbacks::VALID_EXTENSIONS.to_str().unwrap();
+    assert!(!extensions.split('|').any(|item| item == "smd"));
+    assert!(extensions.split('|').any(|item| item == "32x"));
     for extension in ["smd", "32x"] {
-        assert!(!extensions.split('|').any(|item| item == extension));
         assert!(
             CoreState::from_rom(
                 &rom(b'U', &[0x60fe, 0x4e71], false),
@@ -99,11 +100,9 @@ fn md_loads_only_supported_raw_formats_and_uses_header_region() {
             .is_err()
         );
     }
-    let mut expansion = rom(b'U', &[0x60fe, 0x4e71], false);
-    for console in [b"SEGA 32X        ", b"SEGA CD         "] {
-        expansion[0x100..0x110].copy_from_slice(console);
-        assert!(CoreState::from_rom(&expansion, "expansion.md").is_err());
-    }
+    let mut cd = rom(b'U', &[0x60fe, 0x4e71], false);
+    cd[0x100..0x110].copy_from_slice(b"SEGA CD         ");
+    assert!(CoreState::from_rom(&cd, "expansion.md").is_err());
     assert!(CoreState::from_rom(&[0; 7], "invalid.md").is_err());
     let mut unsupported_save = rom(b'U', &[0x60fe, 0x4e71], true);
     unsupported_save[0x1b2] = 0;

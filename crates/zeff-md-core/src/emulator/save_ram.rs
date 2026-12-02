@@ -43,6 +43,22 @@ impl Emulator {
     }
 
     pub fn load_save_ram(&mut self, bytes: &[u8]) -> Result<()> {
+        anyhow::ensure!(
+            self.bus
+                .x32
+                .as_ref()
+                .is_none_or(|model| model.parallel_import_ready()),
+            "save import during cartridge transaction"
+        );
+        anyhow::ensure!(
+            self.bus
+                .cartridge
+                .save
+                .as_ref()
+                .is_none_or(|save| !save.x32_serial_profile()
+                    || save.x32_serial_import_ready(self.bus.now.get())),
+            "save import during EEPROM transaction or programming"
+        );
         if let Some(save) = &mut self.bus.cartridge.lock_on_save {
             save.load(bytes)?;
         } else if let Some(board) = &mut self.bus.cartridge.sf001 {

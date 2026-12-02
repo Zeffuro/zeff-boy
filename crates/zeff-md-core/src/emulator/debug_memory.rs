@@ -53,6 +53,11 @@ impl Emulator {
                 return Err(address);
             }
         }
+        if let Some(&(address, _)) = writes.first()
+            && self.bus.x32.is_some()
+        {
+            return Err(address);
+        }
         if !writes
             .iter()
             .any(|&(address, _)| address < DEBUG_RAM_RANGE.0)

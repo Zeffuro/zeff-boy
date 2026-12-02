@@ -77,6 +77,58 @@ fn through_deadline(candidate: &mut Vdp, oracle: &mut Vdp, region: Region) {
     }
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn passive_history_interval_matches_dot_walker() {
+    for region in [Region::NtscUs, Region::Pal] {
+        let mut vdp = Vdp::bootstrap_mode5();
+        vdp.advance_to(tick(7), region).unwrap();
+        vdp.begin_timed_control(tick(7), tick(35), region).unwrap();
+        vdp.advance_to(tick(35), region).unwrap();
+        vdp.write_control(0x8144, region).unwrap();
+        vdp.finish_timed_control(tick(35), region).unwrap();
+        vdp.advance_to(tick(40), region).unwrap();
+        let mut fast = vdp.state.clone();
+        let mut slow = fast.clone();
+        assert!(fast.interrupts.blank_history().is_some());
+        let mut probe = fast.clone();
+        assert!(
+            probe
+                .interrupts
+                .advance_passive_interval(tick(68), region, &mut probe.registers)
+        );
+        let line = H32_LINE_TICKS;
+        probe.advance_to(tick(line - 21), region).unwrap();
+        let mut blank = probe.interrupts.blank_history().unwrap();
+        blank.core.field_id = u64::MAX;
+        blank.core.wrap = true;
+        probe.interrupts.set_blank_history(Some(blank));
+        let before = probe.clone();
+        assert!(!probe.interrupts.advance_passive_interval(
+            tick(line + 1),
+            region,
+            &mut probe.registers
+        ));
+        assert_eq!(probe, before);
+        for at in [
+            41,
+            68,
+            100,
+            2579,
+            2580,
+            2641,
+            line - 1,
+            line,
+            line + 1,
+            224 * line,
+        ] {
+            fast.advance_to(tick(at), region).unwrap();
+            slow.advance_to_walker(tick(at), region).unwrap();
+            assert_eq!(fast, slow, "{region:?} at {at}");
+        }
+    }
+}
+
 #[test]
 fn interval_sequence_crosses_every_counter_vint_and_field_boundary() {
     for region in [Region::NtscUs, Region::NtscJapan, Region::Pal] {

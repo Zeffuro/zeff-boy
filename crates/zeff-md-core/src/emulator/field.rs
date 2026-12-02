@@ -8,6 +8,7 @@ pub(super) struct FieldExecution {
 
 impl FieldExecution {
     pub(super) fn begin(core: &mut Emulator) -> Result<Self, MachineFault> {
+        core.preflight_post_instruction_clock()?;
         if let Some(fault) = core.input_fault() {
             return Err(MachineFault::Input(fault));
         }

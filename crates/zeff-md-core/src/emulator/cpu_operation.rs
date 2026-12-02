@@ -28,6 +28,7 @@ impl Emulator {
         operation: &mut O,
         capture: &mut C,
     ) -> Result<OperationStep<O::Output>, MachineFault> {
+        self.preflight_post_instruction_clock()?;
         if let Some(fault) = self.input_fault() {
             return Err(MachineFault::Input(fault));
         }
@@ -41,6 +42,7 @@ impl Emulator {
         let result: Result<OperationStep<O::Output>, MachineFault> = (|| {
             self.main_stopped = false;
             let before = self.bus.now;
+            let pwm_phase = self.bus.audio.pwm_sample_phase(before.get());
             let sound_reset_before = self.bus.sound.reset_asserted;
             if O::SAMPLE_IRQ_INPUT {
                 self.cpu
@@ -120,6 +122,7 @@ impl Emulator {
                 return Err(MachineFault::Sound(fault));
             }
             let elapsed = self.bus.now.checked_duration_since(before).unwrap();
+            self.finish_post_instruction_clock(elapsed.get(), pwm_phase)?;
             Ok(OperationStep { output, elapsed })
         })();
         if result.is_err() {

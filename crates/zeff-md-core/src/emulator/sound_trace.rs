@@ -5,6 +5,8 @@ impl Emulator {
     pub fn passive_sound_trace_rejection(&self) -> Option<&'static str> {
         if self.bus.owned.is_some() {
             Some("SOUND observation requires Standard timing")
+        } else if self.bus.x32.is_some() {
+            Some("SOUND observation is unavailable with 32X")
         } else if self.bus.cartridge.svp.is_some() {
             Some("SOUND observation is unavailable with SVP")
         } else if !self.concurrent_sound {
@@ -14,7 +16,7 @@ impl Emulator {
         }
     }
     fn check_standard_sound_trace(&self) -> Result<(), MachineFault> {
-        if self.bus.owned.is_some() || self.bus.cartridge.svp.is_some() {
+        if self.bus.owned.is_some() || self.bus.x32.is_some() || self.bus.cartridge.svp.is_some() {
             return Err(MachineFault::Sound(crate::SoundFault::ExpansionUnavailable));
         }
         Ok(())

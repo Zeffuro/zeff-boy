@@ -12,16 +12,16 @@ const PCE_ROM_EXTENSIONS: &[&str] = &["pce"];
 const WS_ROM_EXTENSIONS: [&str; 2] = ["ws", "wsc"];
 const SMS_ROM_EXTENSIONS: [&str; 1] = ["sms"];
 const GG_ROM_EXTENSIONS: [&str; 1] = ["gg"];
-const MD_ROM_EXTENSIONS: [&str; 2] = ["md", "gen"];
+const MD_ROM_EXTENSIONS: [&str; 3] = ["md", "gen", "32x"];
 const SG_ROM_EXTENSIONS: [&str; 2] = ["sg", "sc"];
 #[cfg(not(target_arch = "wasm32"))]
 const ARCHIVE_EXTENSION_LIST: [&str; 3] = ["zip", "7z", "rar"];
 #[cfg(target_arch = "wasm32")]
 const ARCHIVE_EXTENSION_LIST: [&str; 1] = ["zip"];
 #[cfg(not(target_arch = "wasm32"))]
-const SUPPORTED_EXTENSIONS_LABEL: &str = ".gb, .gbc, .sgb, .gba, .nes, .fds, .col, .pce, .cue, .chd, .iso, .ws, .wsc, .sms, .gg, .sg, .sc, .md, .gen, .bin, .zip, .7z, .rar";
+const SUPPORTED_EXTENSIONS_LABEL: &str = ".gb, .gbc, .sgb, .gba, .nes, .fds, .col, .pce, .cue, .chd, .iso, .ws, .wsc, .sms, .gg, .sg, .sc, .md, .gen, .32x, .bin, .zip, .7z, .rar";
 #[cfg(target_arch = "wasm32")]
-const SUPPORTED_EXTENSIONS_LABEL: &str = ".gb, .gbc, .sgb, .gba, .nes, .fds, .col, .pce, .ws, .wsc, .sms, .gg, .sg, .sc, .md, .gen, .bin, .zip";
+const SUPPORTED_EXTENSIONS_LABEL: &str = ".gb, .gbc, .sgb, .gba, .nes, .fds, .col, .pce, .ws, .wsc, .sms, .gg, .sg, .sc, .md, .gen, .32x, .bin, .zip";
 const SUPPORTED_SYSTEM_VALUES: &str = "gb|gba|nes|coleco|pce|ws|sms|gg|sg|md";
 
 pub const RGBA_BYTES_PER_PIXEL: usize = 4;
@@ -87,6 +87,7 @@ pub const ROM_EXTENSIONS: &[&str] = &[
     SG_ROM_EXTENSIONS[1],
     MD_ROM_EXTENSIONS[0],
     MD_ROM_EXTENSIONS[1],
+    MD_ROM_EXTENSIONS[2],
 ];
 pub const ROM_AND_ARCHIVE_EXTENSIONS: &[&str] = &[
     GB_ROM_EXTENSIONS[0],
@@ -111,6 +112,7 @@ pub const ROM_AND_ARCHIVE_EXTENSIONS: &[&str] = &[
     SG_ROM_EXTENSIONS[1],
     MD_ROM_EXTENSIONS[0],
     MD_ROM_EXTENSIONS[1],
+    MD_ROM_EXTENSIONS[2],
     "bin",
     ARCHIVE_EXTENSION_LIST[0],
     #[cfg(not(target_arch = "wasm32"))]
@@ -293,7 +295,7 @@ const SYSTEM_SPECS: &[SystemSpec] = &[
     SystemSpec {
         system: System::Md,
         core_family: CoreFamily::MegaDrive,
-        file_dialog_filter_name: "Mega Drive / Genesis ROMs",
+        file_dialog_filter_name: "Mega Drive / Genesis / 32X ROMs",
         code: "md",
         short_code: "md",
         storage_subdir: "md",
@@ -376,7 +378,11 @@ impl System {
         }
         let console = prefix.get(0x100..MEDIA_PROBE_LEN)?;
         let console = std::str::from_utf8(console).ok()?.trim_end_matches(' ');
-        matches!(console, "SEGA MEGA DRIVE" | "SEGA GENESIS" | "SEGA").then_some(Self::Md)
+        matches!(
+            console,
+            "SEGA MEGA DRIVE" | "SEGA GENESIS" | "SEGA" | "SEGA 32X"
+        )
+        .then_some(Self::Md)
     }
 
     pub fn from_extension(ext: &str) -> Option<Self> {

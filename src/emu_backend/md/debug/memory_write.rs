@@ -3,7 +3,10 @@ use zeff_emu_common::address::Address;
 
 impl MdBackend {
     pub(in crate::emu_backend) fn memory_writes_ready(&self) -> bool {
-        !self.rollback_owned() && self.suspended && !self.execution_faulted
+        !self.rollback_owned()
+            && self.suspended
+            && !self.execution_faulted
+            && self.core().synthetic_x32().is_none()
     }
 
     pub(in crate::emu_backend) fn validate_memory_writes(

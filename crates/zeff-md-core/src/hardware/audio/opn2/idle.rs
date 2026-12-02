@@ -24,17 +24,19 @@ impl Opn2 {
             && (0..SLOTS).all(|slot| self.slot(slot).quiet_pipeline())
     }
 
-    pub(super) fn advance_slots(&mut self, mut steps: u64) {
+    pub(super) fn advance_slots(&mut self, mut steps: u64) -> bool {
+        let mut changed = false;
         while steps != 0 {
             if steps >= 3 * SLOTS as u64 && self.quiet_at_scan_boundary() {
                 let frames = steps / SLOTS as u64 - 2;
                 self.skip_quiet_frames(frames);
                 steps -= frames * SLOTS as u64;
             } else {
-                self.clock_slot();
+                changed |= self.clock_slot();
                 steps -= 1;
             }
         }
+        changed
     }
 
     fn skip_quiet_frames(&mut self, frames: u64) {

@@ -68,6 +68,18 @@ impl RasterContext {
         colors: &mut [u16],
         start: usize,
     ) -> Result<(), VdpRenderError> {
+        self.render_spans_with_opacity::<CHECK>(memory, registers, sprites, (colors, None), start)
+    }
+
+    pub(super) fn render_spans_with_opacity<const CHECK: bool>(
+        &self,
+        memory: &VdpMemory,
+        registers: &VdpRegisterPipeline,
+        sprites: &VdpSpriteLine,
+        outputs: (&mut [u16], Option<&mut [bool]>),
+        start: usize,
+    ) -> Result<(), VdpRenderError> {
+        let (colors, mut opacity) = outputs;
         let limit = start + colors.len();
         if start == limit {
             return Ok(());
@@ -82,11 +94,12 @@ impl RasterContext {
                 &foreground.row.colors[foreground.offset..foreground.offset + count];
             let background_colors =
                 &background.row.colors[background.offset..background.offset + count];
-            for (((color, sprite), a), b) in colors[x - start..end - start]
+            for (offset, (((color, sprite), a), b)) in colors[x - start..end - start]
                 .iter_mut()
                 .zip(&sprites.pixels()[x..end])
                 .zip(foreground_colors)
                 .zip(background_colors)
+                .enumerate()
             {
                 let a = foreground.pixel(*a);
                 let b = background.pixel(*b);
@@ -96,7 +109,7 @@ impl RasterContext {
                     } else {
                         a
                     };
-                *color = memory.composite_color_checked::<CHECK>(
+                *color = memory.composite_color_with_opacity::<CHECK>(
                     registers,
                     BackgroundPixel {
                         selected,
@@ -104,6 +117,9 @@ impl RasterContext {
                         shadow_highlight: self.shadow_highlight,
                     },
                     (!sprite.is_transparent()).then_some(*sprite),
+                    opacity
+                        .as_deref_mut()
+                        .map(|mask| &mut mask[x - start + offset]),
                 )?;
             }
             foreground.offset += count;

@@ -59,7 +59,8 @@ pub(crate) const LIB_VERSION: &CStr = const {
         Err(_) => unreachable!(),
     }
 };
-pub(crate) const VALID_EXTENSIONS: &CStr = c"gb|gbc|sgb|gba|nes|fds|pce|ws|wsc|sms|gg|sg|sc|md|gen";
+pub(crate) const VALID_EXTENSIONS: &CStr =
+    c"gb|gbc|sgb|gba|nes|fds|pce|ws|wsc|sms|gg|sg|sc|md|gen|32x";
 
 pub(crate) fn env_cmd(cmd: c_uint, data: *mut c_void) -> bool {
     if let Some(cb) = *lock(&CB_ENVIRONMENT) {
